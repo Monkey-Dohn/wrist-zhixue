@@ -1,0 +1,178 @@
+<template>
+  <div class="kb-root" show="{{show}}">
+    <div class="kb-rows">
+      <div class="kb-row" for="{{row in rows}}">
+        <text
+          for="{{k in row}}"
+          class="kb-key {{mode === 'number' ? 'kb-key-num' : 'kb-key-let'}} {{k.cls}}"
+          @click="onKey(k)"
+        >{{k.label}}</text>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+/**
+ * 腕上智学网 · 212px 宽紧凑键盘（数字 / 字母 / 符号 三态）
+ * 事件：
+ *   input  —— { char }   输入一个字符
+ *   delete —— 删除一个字符
+ *   done   —— 收起键盘
+ */
+const LETTERS = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'z', 'x', 'c', 'v', 'b', 'n', 'm'];
+const SYMBOLS = ['@', '.', '_', '-', '!', '?', '#', '$', '%', '&', '*', '+', '=', '/', ':', ';', ',', '~', '(', ')', '[', ']', '{', '}'];
+
+export default {
+  props: {
+    show: { default: false },
+  },
+  private: {
+    mode: 'number',
+    caps: false,
+    rows: [],
+  },
+  onInit() {
+    // 显式重置初始状态：默认数字键盘（账号多为准考证号/手机号）
+    this.mode = 'number';
+    this.caps = false;
+    this.buildRows();
+  },
+  buildRows() {
+    if (this.mode === 'number') {
+      this.rows = [
+        [
+          { label: '1', char: '1' }, { label: '2', char: '2' }, { label: '3', char: '3' },
+          { label: '⌫', action: 'del', cls: 'kb-fn kb-fn-warn' },
+        ],
+        [
+          { label: '4', char: '4' }, { label: '5', char: '5' }, { label: '6', char: '6' },
+          { label: '字母', action: 'mode', value: 'letter', cls: 'kb-fn' },
+        ],
+        [
+          { label: '7', char: '7' }, { label: '8', char: '8' }, { label: '9', char: '9' },
+          { label: '符号', action: 'mode', value: 'symbol', cls: 'kb-fn' },
+        ],
+        [
+          { label: '.', char: '.' }, { label: '0', char: '0' }, { label: 'x', char: 'x' },
+          { label: '完成', action: 'done', cls: 'kb-fn kb-fn-ok' },
+        ],
+      ];
+      return;
+    }
+    if (this.mode === 'letter') {
+      const letters = this.caps ? LETTERS.map((c) => c.toUpperCase()) : LETTERS;
+      const ch = (c) => ({ label: c, char: c });
+      this.rows = [
+        letters.slice(0, 6).map(ch),
+        letters.slice(6, 12).map(ch),
+        letters.slice(12, 18).map(ch),
+        letters.slice(18, 24).map(ch),
+        [
+          ch(letters[24]), ch(letters[25]),
+          { label: this.caps ? '小写' : '大写', action: 'caps', cls: 'kb-fn' },
+          { label: '123', action: 'mode', value: 'number', cls: 'kb-fn' },
+          { label: '⌫', action: 'del', cls: 'kb-fn kb-fn-warn' },
+          { label: '完成', action: 'done', cls: 'kb-fn kb-fn-ok' },
+        ],
+      ];
+      return;
+    }
+    this.rows = [
+      SYMBOLS.slice(0, 6).map((c) => ({ label: c, char: c })),
+      SYMBOLS.slice(6, 12).map((c) => ({ label: c, char: c })),
+      SYMBOLS.slice(12, 18).map((c) => ({ label: c, char: c })),
+      [
+        ...SYMBOLS.slice(18, 24).map((c) => ({ label: c, char: c })),
+      ],
+      [
+        { label: '字母', action: 'mode', value: 'letter', cls: 'kb-fn' },
+        { label: '123', action: 'mode', value: 'number', cls: 'kb-fn' },
+        { label: '⌫', action: 'del', cls: 'kb-fn kb-fn-warn' },
+        { label: '完成', action: 'done', cls: 'kb-fn kb-fn-ok' },
+      ],
+    ];
+  },
+  onKey(k) {
+    if (!k) return;
+    if (k.action === 'del') {
+      this.$emit('delete');
+      return;
+    }
+    if (k.action === 'done') {
+      this.$emit('done');
+      return;
+    }
+    if (k.action === 'mode') {
+      this.mode = k.value;
+      this.buildRows();
+      return;
+    }
+    if (k.action === 'caps') {
+      this.caps = !this.caps;
+      this.buildRows();
+      return;
+    }
+    if (k.char) {
+      this.$emit('input', { char: k.char });
+    }
+  },
+};
+</script>
+
+<style>
+.kb-root {
+  position: absolute;
+  left: 0px;
+  bottom: 0px;
+  width: 212px;
+  padding-top: 10px;
+  padding-bottom: 16px;
+  background-color: #0a1020;
+  flex-direction: column;
+  align-items: center;
+}
+.kb-rows {
+  flex-direction: column;
+  align-items: center;
+}
+.kb-row {
+  flex-direction: row;
+  justify-content: center;
+  margin-bottom: 3px;
+}
+.kb-key {
+  border-radius: 12px;
+  background-color: #1b2540;
+  color: #ffffff;
+  font-weight: bold;
+  text-align: center;
+  margin-left: 1.5px;
+  margin-right: 1.5px;
+}
+.kb-key-num {
+  width: 45px;
+  height: 40px;
+  font-size: 22px;
+  line-height: 38px;
+}
+.kb-key-let {
+  width: 30px;
+  height: 36px;
+  font-size: 20px;
+  line-height: 34px;
+}
+.kb-fn {
+  background-color: #24324f;
+  color: #a9c4f5;
+  font-size: 15px;
+}
+.kb-fn-warn {
+  background-color: #3a2430;
+  color: #ffb4b4;
+  font-size: 19px;
+}
+.kb-fn-ok {
+  background-color: #2563eb;
+  color: #ffffff;
+}</style>

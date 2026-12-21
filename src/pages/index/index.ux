@@ -1,0 +1,399 @@
+<template>
+  <stack class="root">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
+        <div class="brand-row">
+          <text class="brand">腕上智学网</text>
+          <text class="brand-tag" show="{{demoMode}}">演示</text>
+        </div>
+
+        <!-- 学生账户：固定在最顶部 -->
+        <div class="acct-card">
+          <div class="acct-head">
+            <text class="acct-label">学生账户</text>
+            <text class="acct-link" @click="openLogin">{{loggedIn ? '切换 ›' : '登录 ›'}}</text>
+          </div>
+          <div if="{{loggedIn}}" class="acct-body">
+            <div class="avatar">
+              <text class="avatar-txt">{{avatarText}}</text>
+            </div>
+            <div class="acct-info">
+              <text class="acct-name">{{student.name}}</text>
+              <text class="acct-sub">{{student.school}} · {{student.clazz}}</text>
+            </div>
+          </div>
+          <div else class="acct-empty" @click="openLogin">
+            <text class="acct-empty-title">未登录</text>
+            <text class="acct-empty-sub">点击登录智学网学生账号</text>
+          </div>
+        </div>
+
+        <!-- 学情报告：只保留智学网的这一部分 -->
+        <div class="sec-head">
+          <text class="sec-title">学情报告</text>
+          <text class="sec-count" show="{{loggedIn && exams.length > 0}}">{{exams.length}} 场考试</text>
+        </div>
+
+        <div if="{{loading}}" class="hint-box">
+          <text class="hint-text">正在加载考试列表…</text>
+        </div>
+        <div elif="{{errorText}}" class="hint-box" @click="retry">
+          <text class="hint-text err-text">{{errorText}}</text>
+          <text class="hint-action">点击重试</text>
+        </div>
+        <div elif="{{!loggedIn}}" class="hint-box">
+          <text class="hint-text">登录学生账户后，这里会显示智学网学情报告的考试列表。</text>
+          <div class="demo-btn" @click="enterDemo">
+            <text class="demo-btn-txt">先看演示数据</text>
+          </div>
+        </div>
+        <div elif="{{exams.length === 0}}" class="hint-box">
+          <text class="hint-text">暂无考试报告</text>
+          <text class="hint-action" @click="retry">刷新</text>
+        </div>
+
+        <div
+          for="{{item in exams}}"
+          tid="id"
+          class="exam-card"
+          @click="openReport(item)"
+        >
+          <div class="exam-badge">
+            <text class="exam-badge-txt">{{item.isFinal ? '期末' : '考试'}}</text>
+          </div>
+          <div class="exam-mid">
+            <text class="exam-name">{{item.name}}</text>
+            <text class="exam-sub">{{item.date}}{{item.status ? ' · ' + item.status : ''}}</text>
+          </div>
+          <text class="exam-arrow">›</text>
+        </div>
+
+        <div class="foot" show="{{loggedIn}}">
+          <text class="foot-txt">{{demoMode ? '演示数据 · 非真实成绩' : (pluginOnline ? '已连接 AstroBox 插件' : '离线（未连接插件）')}}</text>
+        </div>
+      </div>
+    </scroll>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+
+export default {
+  private: {
+    loggedIn: false,
+    student: {},
+    avatarText: '学',
+    exams: [],
+    loading: false,
+    errorText: '',
+    demoMode: false,
+    pluginOnline: false,
+  },
+  async onInit() {
+    this.service = this.$app.$def.getService();
+    this._unsub = this.service.subscribe(() => {
+      this.syncState();
+    });
+    await this.service.init();
+    this.syncState();
+    this.loadExams();
+  },
+  onShow() {
+    this.syncState();
+    this.loadExams();
+  },
+  onDestroy() {
+    if (this._unsub) this._unsub();
+  },
+  syncState() {
+    const s = this.service.getState();
+    this.loggedIn = s.mode !== 'guest';
+    this.student = s.student || {};
+    const name = this.student.name ? String(this.student.name) : '';
+    this.avatarText = name ? name.slice(0, 1) : '学';
+    this.demoMode = s.mode === 'demo';
+    this.pluginOnline = Boolean(s.pluginOnline);
+  },
+  async loadExams(force) {
+    this.syncState();
+    if (!this.loggedIn) {
+      this.exams = [];
+      this.loading = false;
+      this.errorText = '';
+      return;
+    }
+    this.loading = true;
+    this.errorText = '';
+    try {
+      const list = await this.service.getExams(force === true);
+      this.exams = list || [];
+    } catch (e) {
+      this.exams = [];
+      this.errorText = (e && e.message) || '加载失败，点击重试';
+    }
+    this.loading = false;
+  },
+  retry() {
+    this.loadExams(true);
+  },
+  openLogin() {
+    router.push({ uri: 'pages/login' });
+  },
+  openReport(item) {
+    router.push({ uri: 'pages/report', params: { examId: item.id } });
+  },
+  async enterDemo() {
+    await this.service.loginDemo();
+    this.syncState();
+    this.loadExams();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.brand-row {
+  flex-shrink: 0;
+  width: 196px;
+  height: 30px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.brand {
+  font-size: 17px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #6f8bb5;
+  letter-spacing: 1px;
+}
+.brand-tag {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #fbbf24;
+  background-color: #3a2c12;
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+
+/* —— 学生账户卡片（最顶部） —— */
+.acct-card {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 12px 12px 12px 12px;
+  border-radius: 24px;
+  background-color: #14213d;
+  flex-direction: column;
+  margin-bottom: 12px;
+}
+.acct-head {
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.acct-label {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #8fb0e0;
+  font-weight: bold;
+}
+.acct-link {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #6ea8ff;
+}
+.acct-body {
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  height: 48px;
+}
+.avatar {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: #2563eb;
+  align-items: center;
+  justify-content: center;
+  margin-right: 10px;
+}
+.avatar-txt {
+  font-size: 20px;
+  line-height: 26px;
+  height: 26px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.acct-info {
+  flex-shrink: 0;
+  width: 122px;
+  flex-direction: column;
+}
+.acct-name {
+  font-size: 20px;
+  line-height: 28px;
+  height: 28px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.acct-sub {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #8fa3bf;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.acct-empty {
+  flex-direction: column;
+  align-items: flex-start;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.acct-empty-title {
+  font-size: 20px;
+  line-height: 28px;
+  height: 28px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.acct-empty-sub {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  color: #8fa3bf;
+  margin-top: 2px;
+}
+
+/* —— 学情报告 —— */
+.sec-head {
+  flex-shrink: 0;
+  width: 196px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.sec-title {
+  font-size: 17px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.sec-count {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #7f93b3;
+}
+.err-text {
+  color: #ffb4b4;
+}
+.hint-action {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #6ea8ff;
+  margin-top: 8px;
+}
+.demo-btn {
+  margin-top: 10px;
+  padding: 7px 16px;
+  border-radius: 16px;
+  background-color: #2563eb;
+}
+.demo-btn-txt {
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.exam-card {
+  flex-shrink: 0;
+  width: 196px;
+  height: 84px;
+  padding: 10px 10px 10px 10px;
+  border-radius: 22px;
+  background-color: #121a2b;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 7px;
+}
+.exam-badge {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 19px;
+  background-color: #1c2c4e;
+  align-items: center;
+  justify-content: center;
+  margin-right: 7px;
+}
+.exam-badge-txt {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  font-weight: bold;
+  color: #8ec5ff;
+}
+.exam-mid {
+  flex-shrink: 0;
+  width: 112px;
+  flex-direction: column;
+}
+.exam-name {
+  font-size: 15px;
+  line-height: 21px;
+  height: 42px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.exam-sub {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #7f93b3;
+  margin-top: 2px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.exam-arrow {
+  font-size: 22px;
+  line-height: 30px;
+  height: 30px;
+  color: #5b6f8f;
+  margin-left: 2px;
+}
+.foot {
+  flex-shrink: 0;
+  width: 196px;
+  align-items: center;
+  margin-top: 4px;
+}
+.foot-txt {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #4f6285;
+}
+</style>

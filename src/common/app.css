@@ -1,0 +1,110 @@
+/*
+ * 腕上智学网 · 公共样式
+ * 设计宽度 212px —— 与小米手环 11（212×520 AMOLED，圆角 104px）一一对应。
+ */
+
+.root {
+  width: 212px;
+  height: 520px;
+  background-color: #060a14;
+}
+
+.page-scroll {
+  width: 212px;
+  height: 520px;
+  flex-direction: column;
+}
+
+.content {
+  flex-shrink: 0;
+  width: 212px;
+  padding-top: 56px;
+  padding-bottom: 56px;
+  padding-left: 8px;
+  padding-right: 8px;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* 顶部栏（返回键 + 标题） */
+.topbar {
+  width: 196px;
+  height: 36px;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.back-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  background-color: #172033;
+  align-items: center;
+  justify-content: center;
+}
+
+.back-glyph {
+  font-size: 26px;
+  font-weight: bold;
+  color: #ffffff;
+  margin-top: -3px;
+}
+
+.top-title {
+  flex: 1;
+  font-size: 20px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  margin-right: 36px;
+  lines: 1;
+  line-height: 28px;
+  height: 28px;
+}
+
+/* 通用提示卡片 */
+.hint-box {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 18px 12px;
+  border-radius: 22px;
+  background-color: #121a2b;
+  flex-direction: column;
+  align-items: center;
+}
+
+.hint-text {
+  font-size: 16px;
+  line-height: 22px;
+  color: #8fa3bf;
+  text-align: center;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+
+/* 主按钮 */
+.primary-btn {
+  flex-shrink: 0;
+  width: 196px;
+  height: 46px;
+  border-radius: 23px;
+  background-color: #2563eb;
+  align-items: center;
+  justify-content: center;
+}
+
+.primary-btn-text {
+  font-size: 19px;
+  line-height: 26px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.primary-btn-off {
+  background-color: #1b2a4a;
+}
+
+.primary-btn-text-off {
+  color: #5d7ba6;
+}

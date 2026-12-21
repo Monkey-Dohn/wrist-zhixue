@@ -1,0 +1,254 @@
+<template>
+  <stack class="root">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
+        <div class="topbar">
+          <div class="back-btn" @click="goBack">
+            <text class="back-glyph">‹</text>
+          </div>
+          <text class="top-title">考试报告</text>
+        </div>
+
+        <div if="{{loading}}" class="hint-box">
+          <text class="hint-text">正在加载考试报告…</text>
+        </div>
+        <div elif="{{errorText}}" class="hint-box" @click="load">
+          <text class="hint-text err-text">{{errorText}}</text>
+          <text class="hint-action">点击重试</text>
+        </div>
+        <div else class="report-body">
+          <div class="exam-hero">
+            <text class="hero-name">{{report.examName}}</text>
+            <text class="hero-date">{{report.date}}</text>
+          </div>
+
+          <div class="total-card">
+            <text class="total-label">总 分</text>
+            <div class="total-row">
+              <text class="total-score">{{scoreText}}</text>
+              <text class="total-full" show="{{fullText}}">/ {{fullText}}</text>
+            </div>
+            <div class="rank-row" show="{{hasRank}}">
+              <div class="rank-chip" show="{{report.classRank > 0}}">
+                <text class="rank-chip-txt">班级第 {{report.classRank}} 名</text>
+              </div>
+              <div class="rank-chip" show="{{report.gradeRank > 0}}">
+                <text class="rank-chip-txt">年级第 {{report.gradeRank}} 名</text>
+              </div>
+            </div>
+          </div>
+
+          <text class="sec-label">各科成绩</text>
+          <div class="subj-card" for="{{sub in report.subjects}}" tid="name">
+            <div class="subj-dot" style="{{ { backgroundColor: sub.color } }}"></div>
+            <text class="subj-name">{{sub.name}}</text>
+            <text class="subj-score">{{sub.score}}</text>
+            <text class="subj-full">/ {{sub.standardScore}}</text>
+          </div>
+
+          <div class="demo-note" show="{{demoMode}}">
+            <text class="demo-note-txt">演示数据 · 非真实成绩</text>
+          </div>
+        </div>
+      </div>
+    </scroll>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+
+export default {
+  // Vela 快应用：router.push 传来的 params 会写入同名 protected 属性（统一转成 String）
+  protected: {
+    examId: '',
+  },
+  private: {
+    loading: true,
+    errorText: '',
+    demoMode: false,
+    report: { examName: '', date: '', subjects: [] },
+    scoreText: '--',
+    fullText: '',
+    hasRank: false,
+  },
+  onInit() {
+    this.service = this.$app.$def.getService();
+    this.load();
+  },
+  async load() {
+    this.loading = true;
+    this.errorText = '';
+    try {
+      const r = await this.service.getReport(this.examId);
+      this.report = r;
+      this.scoreText = r.totalScore === null ? '--' : String(r.totalScore);
+      this.fullText = r.standardScore === null ? '' : String(r.standardScore);
+      this.hasRank = r.classRank > 0 || r.gradeRank > 0;
+      this.demoMode = this.service.getState().mode === 'demo';
+    } catch (e) {
+      this.errorText = (e && e.message) || '加载失败，点击重试';
+    }
+    this.loading = false;
+  },
+  goBack() {
+    router.back();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.report-body {
+  width: 196px;
+  flex-direction: column;
+  align-items: center;
+}
+.exam-hero {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 12px 12px 10px 12px;
+  border-radius: 22px;
+  background-color: #14213d;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+.hero-name {
+  font-size: 16px;
+  line-height: 22px;
+  height: 44px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.hero-date {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #8fa3bf;
+  margin-top: 3px;
+}
+
+.total-card {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 12px 12px 12px 12px;
+  border-radius: 22px;
+  background-color: #121a2b;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.total-label {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  color: #8fb0e0;
+  letter-spacing: 2px;
+}
+.total-row {
+  flex-direction: row;
+  align-items: flex-end;
+  margin-top: 2px;
+}
+.total-score {
+  font-size: 44px;
+  font-weight: bold;
+  color: #ffffff;
+  line-height: 56px;
+  height: 56px;
+}
+.total-full {
+  font-size: 15px;
+  line-height: 20px;
+  height: 20px;
+  color: #7f93b3;
+  margin-left: 4px;
+  margin-bottom: 8px;
+}
+.rank-row {
+  flex-direction: row;
+  justify-content: center;
+  margin-top: 6px;
+}
+.rank-chip {
+  padding: 4px 10px;
+  border-radius: 12px;
+  background-color: #1c2c4e;
+  margin-left: 3px;
+  margin-right: 3px;
+}
+.rank-chip-txt {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #8ec5ff;
+  font-weight: bold;
+}
+
+.sec-label {
+  flex-shrink: 0;
+  width: 196px;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  font-weight: bold;
+  color: #ffffff;
+  margin-bottom: 6px;
+  padding-left: 4px;
+}
+.subj-card {
+  flex-shrink: 0;
+  width: 196px;
+  height: 40px;
+  padding: 8px 12px 8px 12px;
+  border-radius: 16px;
+  background-color: #121a2b;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 5px;
+}
+.subj-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  margin-right: 8px;
+}
+.subj-name {
+  width: 92px;
+  font-size: 16px;
+  line-height: 22px;
+  height: 22px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.subj-score {
+  font-size: 18px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.subj-full {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #7f93b3;
+  margin-left: 3px;
+}
+.demo-note {
+  flex-shrink: 0;
+  margin-top: 6px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background-color: #3a2c12;
+}
+.demo-note-txt {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #fbbf24;
+}
+</style>

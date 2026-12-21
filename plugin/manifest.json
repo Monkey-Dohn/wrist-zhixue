@@ -1,0 +1,19 @@
+{
+  "name": "腕上智学网助手",
+  "icon": "icon.png",
+  "version": "0.1.0",
+  "description": "腕上智学网配套代理插件：在 AstroBox 中用 WASI HTTP 访问智学网「学情报告」接口（账号登录、考试列表、考试报告），并通过 interconnect 回传给小米手环上的腕上智学网快应用",
+  "author": "腕上智学网",
+  "website": "https://github.com/",
+  "entry": "wrist_zhixue_plugin.wasm",
+  "wasi_version": 2,
+  "api_level": 3,
+  "permissions": [
+    "device",
+    "interconnect",
+    "network",
+    "thirdpartyapp",
+    "register_interconnect_recv"
+  ],
+  "additional_files": []
+}

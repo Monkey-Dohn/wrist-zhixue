@@ -1,0 +1,16 @@
+<script>
+import { createZhixueService } from './common/zhixueService.js';
+
+export default {
+  service: null,
+  onCreate() {
+    this.service = createZhixueService();
+  },
+  getService() {
+    if (!this.service) {
+      this.service = createZhixueService();
+    }
+    return this.service;
+  },
+};
+</script>

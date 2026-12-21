@@ -1,0 +1,244 @@
+<import name="compact-keyboard" src="../../components/CompactKeyboard.ux"></import>
+<template>
+  <stack class="root">
+    <div class="content">
+      <div class="topbar">
+        <div class="back-btn" @click="goBack">
+          <text class="back-glyph">‹</text>
+        </div>
+        <text class="top-title">学生账户</text>
+      </div>
+
+      <div class="field-card {{active === 1 ? 'field-on' : ''}}" @click="focusField(1)">
+        <text class="field-label">账号</text>
+        <text class="field-val {{loginName ? '' : 'field-ph'}}">{{loginName || '准考证号 / 手机号'}}</text>
+      </div>
+
+      <div class="field-card {{active === 2 ? 'field-on' : ''}}" @click="focusField(2)">
+        <text class="field-label">密码</text>
+        <text class="field-val {{password ? '' : 'field-ph'}}">{{maskedPassword || '请输入密码'}}</text>
+      </div>
+
+      <div class="primary-btn {{loginName && password ? '' : 'primary-btn-off'}}" @click="submit">
+        <text class="primary-btn-text {{loginName && password ? '' : 'primary-btn-text-off'}}">{{submitting ? '登录中…' : '登 录'}}</text>
+      </div>
+
+      <text if="{{tip}}" class="tip">{{tip}}</text>
+
+      <div class="extra-row" show="{{!kbShow}}">
+        <text class="extra-link" @click="useDemo">用演示数据体验</text>
+        <text if="{{loggedIn}}" class="extra-link extra-warn" @click="doLogout">退出登录</text>
+      </div>
+
+      <text class="plugin-state" show="{{!kbShow}}">{{pluginOnline ? '已连接 AstroBox 插件' : '未连接 AstroBox 插件（真实登录需要它）'}}</text>
+    </div>
+
+    <compact-keyboard
+      show="{{kbShow}}"
+      @input="onKbInput"
+      @delete="onKbDelete"
+      @done="onKbDone"
+    ></compact-keyboard>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+import prompt from '@system.prompt';
+
+export default {
+  private: {
+    loginName: '',
+    password: '',
+    maskedPassword: '',
+    active: 0,
+    kbShow: false,
+    submitting: false,
+    tip: '',
+    loggedIn: false,
+    pluginOnline: false,
+  },
+  onInit() {
+    this.service = this.$app.$def.getService();
+    this._unsub = this.service.subscribe(() => {
+      this.syncState();
+    });
+    this.syncState();
+  },
+  onShow() {
+    this.syncState();
+  },
+  onDestroy() {
+    if (this._unsub) this._unsub();
+  },
+  syncState() {
+    const s = this.service.getState();
+    this.loggedIn = s.mode !== 'guest';
+    this.pluginOnline = Boolean(s.pluginOnline);
+  },
+  goBack() {
+    this.kbShow = false;
+    router.back();
+  },
+  focusField(idx) {
+    this.active = idx;
+    this.kbShow = true;
+    this.tip = '';
+  },
+  updateMask() {
+    let mask = '';
+    for (let i = 0; i < this.password.length; i += 1) mask += '•';
+    this.maskedPassword = mask;
+  },
+  onKbInput(evt) {
+    const ch = evt && evt.detail && evt.detail.char;
+    if (!ch) return;
+    if (this.active === 1) {
+      if (this.loginName.length >= 32) return;
+      this.loginName = this.loginName + ch;
+    } else if (this.active === 2) {
+      if (this.password.length >= 32) return;
+      this.password = this.password + ch;
+      this.updateMask();
+    }
+  },
+  onKbDelete() {
+    if (this.active === 1) {
+      this.loginName = this.loginName.slice(0, -1);
+    } else if (this.active === 2) {
+      this.password = this.password.slice(0, -1);
+      this.updateMask();
+    }
+  },
+  onKbDone() {
+    this.kbShow = false;
+    this.active = 0;
+  },
+  async submit() {
+    if (this.submitting) return;
+    const name = String(this.loginName || '').trim();
+    if (!name) {
+      this.tip = '请先输入学生账号';
+      this.focusField(1);
+      return;
+    }
+    if (!this.password) {
+      this.tip = '请先输入密码';
+      this.focusField(2);
+      return;
+    }
+    this.submitting = true;
+    this.kbShow = false;
+    this.active = 0;
+    this.tip = '';
+    try {
+      await this.service.login(name, this.password);
+      prompt.showToast({ message: '登录成功' });
+      router.back();
+    } catch (e) {
+      this.tip = (e && e.message) || '登录失败，请稍后重试';
+    }
+    this.submitting = false;
+  },
+  async useDemo() {
+    this.kbShow = false;
+    this.active = 0;
+    await this.service.loginDemo();
+    prompt.showToast({ message: '已进入演示数据' });
+    router.back();
+  },
+  async doLogout() {
+    this.kbShow = false;
+    this.active = 0;
+    await this.service.logout();
+    prompt.showToast({ message: '已退出登录' });
+    router.back();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.field-card {
+  flex-shrink: 0;
+  width: 196px;
+  height: 50px;
+  padding-left: 12px;
+  padding-right: 12px;
+  border-radius: 18px;
+  background-color: #121a2b;
+  border: 2px solid #1c2740;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.field-on {
+  border-color: #2563eb;
+  background-color: #14213d;
+}
+.field-label {
+  width: 40px;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  font-weight: bold;
+  color: #8fb0e0;
+}
+.field-val {
+  flex: 1;
+  font-size: 17px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.field-ph {
+  color: #4d6284;
+  font-weight: normal;
+  font-size: 15px;
+  line-height: 24px;
+  height: 24px;
+}
+.tip {
+  flex-shrink: 0;
+  width: 196px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #ffb4b4;
+  text-align: center;
+  margin-top: 8px;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.extra-row {
+  flex-shrink: 0;
+  width: 196px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+.extra-link {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #6ea8ff;
+}
+.extra-warn {
+  color: #ff9c9c;
+}
+.plugin-state {
+  flex-shrink: 0;
+  width: 196px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #4f6285;
+  text-align: center;
+  margin-top: 10px;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+</style>
