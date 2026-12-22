@@ -24,7 +24,7 @@
           </div>
           <div else class="acct-empty" @click="openLogin">
             <text class="acct-empty-title">未登录</text>
-            <text class="acct-empty-sub">点击登录智学网学生账号</text>
+            <text class="acct-empty-sub">点击查看登录方法</text>
           </div>
         </div>
 
@@ -69,7 +69,7 @@
         </div>
 
         <div class="foot" show="{{loggedIn}}">
-          <text class="foot-txt">{{demoMode ? '演示数据 · 非真实成绩' : (pluginOnline ? '已连接 AstroBox 插件' : '离线（未连接插件）')}}</text>
+          <text class="foot-txt">{{demoMode ? '演示数据 · 非真实成绩' : (pluginOnline ? '在线 · 数据来自智学网' : '离线（未连接插件）')}}</text>
         </div>
       </div>
     </scroll>
@@ -96,10 +96,21 @@ export default {
       this.syncState();
     });
     await this.service.init();
+    this._inited = true;
     this.syncState();
     this.loadExams();
   },
   onShow() {
+    if (!this._inited) return;
+    this.syncState();
+    this.refreshOnline();
+  },
+  async refreshOnline() {
+    try {
+      await this.service.refreshFromPlugin();
+    } catch (e) {
+      // 插件离线 / 超时：沿用本地缓存状态
+    }
     this.syncState();
     this.loadExams();
   },

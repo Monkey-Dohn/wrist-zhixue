@@ -6,6 +6,9 @@
  *   demo   —— 演示数据（内置的虚构学生与考试，可在模拟器 / 未装插件时体验）
  *   online —— 已通过 AstroBox 插件「腕上智学网助手」登录真实智学网账号
  *
+ * 在线模式的登录在电脑端完成：在 AstroBox 打开「腕上智学网助手」，
+ * 用浏览器登录智学网后把 Cookie 导入插件；手环端只负责向插件要数据。
+ *
  * 只保留「学情报告」相关数据：考试列表 -> 考试报告（总分、各科成绩）。
  */
 
@@ -15,11 +18,29 @@ import { DEMO_STUDENT, DEMO_EXAMS, DEMO_REPORTS, getSubjectColor } from './mockD
 
 const STORAGE_KEY = 'wrist_zhixue_session_v1';
 
+function normalizeStudent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = raw.name ? String(raw.name) : '';
+  if (!name) return null;
+  return {
+    name,
+    school: raw.school ? String(raw.school) : '',
+    clazz: raw.clazz ? String(raw.clazz) : '',
+    grade: raw.grade ? String(raw.grade) : '',
+    code: raw.code ? String(raw.code) : '',
+    loginName: raw.loginName ? String(raw.loginName) : '',
+  };
+}
+
+function scoreOrDash(value) {
+  return typeof value === 'number' && isFinite(value) ? value : '--';
+}
+
 function decorateReport(report) {
   const subjects = (report.subjects || []).map((item) => ({
     name: item.name,
-    score: item.score,
-    standardScore: item.standardScore,
+    score: scoreOrDash(item.score),
+    standardScore: scoreOrDash(item.standardScore),
     color: getSubjectColor(item.name),
     grade: item.grade || '',
   }));
@@ -77,11 +98,12 @@ export function createZhixueService() {
           if (raw) {
             try {
               const data = JSON.parse(raw);
-              if (data && data.mode === 'online' && data.student) {
+              const stu = data && data.mode === 'online' ? normalizeStudent(data.student) : null;
+              if (data && data.mode === 'online' && stu) {
                 state = Object.assign({}, state, {
                   mode: 'online',
-                  student: data.student,
-                  loginName: data.loginName || '',
+                  student: stu,
+                  loginName: data.loginName || stu.loginName || '',
                 });
               } else if (data && data.mode === 'demo') {
                 state = Object.assign({}, state, { mode: 'demo', student: DEMO_STUDENT });
@@ -106,11 +128,25 @@ export function createZhixueService() {
       loginName: state.loginName || '',
     };
     return new Promise((resolve) => {
-      storage.set({
-        key: STORAGE_KEY,
-        value: JSON.stringify(data),
-        complete: () => resolve(),
-      });
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      try {
+        storage.set({
+          key: STORAGE_KEY,
+          value: JSON.stringify(data),
+          success: finish,
+          fail: finish,
+          complete: finish,
+        });
+      } catch (e) {
+        finish();
+      }
+      // 保底：个别机型 storage.set 回调不触发时也不卡住登录流程
+      setTimeout(finish, 600);
     });
   }
 
@@ -119,7 +155,7 @@ export function createZhixueService() {
       initPromise = loadSession().then(() => {
         notify();
         // 后台探测一下 AstroBox 插件是否在线，不阻塞首屏
-        checkPlugin();
+        refreshFromPlugin();
       });
     }
     return initPromise;
@@ -143,35 +179,56 @@ export function createZhixueService() {
     };
   }
 
-  function checkPlugin() {
-    return client.ping().then((ok) => {
-      if (ok !== state.pluginOnline) patchState({ pluginOnline: ok });
-      return ok;
-    });
+  /**
+   * 向 AstroBox 插件查询登录状态：
+   *   - 插件在线且已导入 Cookie → 切到 online（用插件返回的学生信息刷新账户卡片）
+   *   - 插件在线但未导入 Cookie → 若本地还留着旧的 online 缓存就退回 guest
+   *   - 插件离线 → 不改模式，只把 pluginOnline 置为 false
+   * 返回 { online, loggedIn, student }
+   */
+  async function refreshFromPlugin() {
+    const pong = await client.ping();
+    if (!pong) {
+      if (state.pluginOnline) patchState({ pluginOnline: false });
+      return { online: false, loggedIn: state.mode === 'online', student: state.student };
+    }
+    const loggedIn = Boolean(pong.loggedIn);
+    const student = loggedIn ? normalizeStudent(pong.student) : null;
+    if (loggedIn && student) {
+      const changed =
+        state.mode !== 'online' ||
+        !state.student ||
+        state.student.name !== student.name ||
+        state.student.clazz !== student.clazz ||
+        state.student.school !== student.school;
+      cachedExams = null;
+      state = Object.assign({}, state, {
+        mode: 'online',
+        student,
+        loginName: student.loginName || state.loginName || '',
+        pluginOnline: true,
+      });
+      if (changed) {
+        await saveSession();
+      }
+      notify();
+      return { online: true, loggedIn: true, student };
+    }
+    if (!loggedIn) {
+      if (state.mode === 'online') {
+        cachedExams = null;
+        state = Object.assign({}, state, { mode: 'guest', student: null, loginName: '' });
+        await saveSession();
+        notify();
+      } else if (!state.pluginOnline) {
+        patchState({ pluginOnline: true });
+      }
+    }
+    return { online: true, loggedIn: false, student: null };
   }
 
-  async function login(loginName, password) {
-    const name = String(loginName || '').trim();
-    if (!name) throw new Error('请输入智学网学生账号');
-    if (!password) throw new Error('请输入密码');
-    const online = await client.ping();
-    if (!online) {
-      throw new Error('未连接 AstroBox 插件「腕上智学网助手」');
-    }
-    const res = await client.request('login', { loginName: name, password });
-    if (!res || !res.student) {
-      throw new Error('登录失败，请检查账号或密码');
-    }
-    cachedExams = null;
-    state = Object.assign({}, state, {
-      mode: 'online',
-      student: res.student,
-      loginName: name,
-      pluginOnline: true,
-    });
-    await saveSession();
-    notify();
-    return res.student;
+  function checkPlugin() {
+    return refreshFromPlugin().then((res) => Boolean(res && res.online));
   }
 
   async function loginDemo() {
@@ -205,7 +262,7 @@ export function createZhixueService() {
     const res = await client.request('exams', {});
     const list = (res && res.exams) || [];
     cachedExams = list.map((item) => ({
-      id: item.id,
+      id: String(item.id),
       name: item.name || '未命名考试',
       date: item.date || '',
       status: item.status || '',
@@ -221,7 +278,15 @@ export function createZhixueService() {
       if (!demo) throw new Error('没有找到这场考试的学情报告');
       return decorateReport(demo);
     }
-    const res = await client.request('report', { examId });
+    const payload = { examId: String(examId) };
+    if (cachedExams) {
+      const hit = cachedExams.filter((x) => x.id === String(examId))[0];
+      if (hit) {
+        payload.examName = hit.name;
+        payload.date = hit.date;
+      }
+    }
+    const res = await client.request('report', payload);
     if (!res || !res.report) throw new Error('没有找到这场考试的学情报告');
     return decorateReport(res.report);
   }
@@ -230,8 +295,8 @@ export function createZhixueService() {
     init,
     subscribe,
     getState,
+    refreshFromPlugin,
     checkPlugin,
-    login,
     loginDemo,
     logout,
     getExams,

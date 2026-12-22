@@ -1,4 +1,3 @@
-<import name="compact-keyboard" src="../../components/CompactKeyboard.ux"></import>
 <template>
   <stack class="root">
     <div class="content">
@@ -9,36 +8,56 @@
         <text class="top-title">学生账户</text>
       </div>
 
-      <div class="field-card {{active === 1 ? 'field-on' : ''}}" @click="focusField(1)">
-        <text class="field-label">账号</text>
-        <text class="field-val {{loginName ? '' : 'field-ph'}}">{{loginName || '准考证号 / 手机号'}}</text>
+      <!-- 当前账户 -->
+      <div class="acct-card">
+        <text class="acct-label">当前账户</text>
+        <div if="{{mode === 'online'}}" class="acct-body">
+          <div class="avatar">
+            <text class="avatar-txt">{{avatarText}}</text>
+          </div>
+          <div class="acct-info">
+            <text class="acct-name">{{student.name}}</text>
+            <text class="acct-sub">{{student.school}} · {{student.clazz}}</text>
+          </div>
+        </div>
+        <div elif="{{mode === 'demo'}}" class="acct-body">
+          <div class="avatar">
+            <text class="avatar-txt">{{avatarText}}</text>
+          </div>
+          <div class="acct-info">
+            <text class="acct-name">{{student.name}}</text>
+            <text class="acct-sub">演示数据 · 非真实成绩</text>
+          </div>
+        </div>
+        <div else class="acct-body">
+          <div class="acct-info">
+            <text class="acct-name">未登录</text>
+            <text class="acct-sub">还没有导入智学网登录状态</text>
+          </div>
+        </div>
       </div>
 
-      <div class="field-card {{active === 2 ? 'field-on' : ''}}" @click="focusField(2)">
-        <text class="field-label">密码</text>
-        <text class="field-val {{password ? '' : 'field-ph'}}">{{maskedPassword || '请输入密码'}}</text>
+      <!-- 登录引导：真正的登录在电脑 AstroBox 插件里完成 -->
+      <div class="guide-card">
+        <text class="guide-title">怎么登录智学网</text>
+        <text class="guide-line">① 电脑打开 AstroBox →「腕上智学网助手」</text>
+        <text class="guide-line">② 点「打开智学网登录」登录后，把请求里的 Cookie 粘贴到插件并点「导入并登录」</text>
+        <text class="guide-line">③ 回到手环，点下面的「刷新登录状态」</text>
       </div>
 
-      <div class="primary-btn {{loginName && password ? '' : 'primary-btn-off'}}" @click="submit">
-        <text class="primary-btn-text {{loginName && password ? '' : 'primary-btn-text-off'}}">{{submitting ? '登录中…' : '登 录'}}</text>
+      <div class="primary-btn {{refreshing ? 'primary-btn-off' : ''}}" @click="onRefreshClick">
+        <text class="primary-btn-text {{refreshing ? 'primary-btn-text-off' : ''}}">{{refreshing ? '正在查询…' : '刷新登录状态'}}</text>
       </div>
 
       <text if="{{tip}}" class="tip">{{tip}}</text>
 
-      <div class="extra-row" show="{{!kbShow}}">
+      <div class="extra-row">
         <text class="extra-link" @click="useDemo">用演示数据体验</text>
         <text if="{{loggedIn}}" class="extra-link extra-warn" @click="doLogout">退出登录</text>
       </div>
 
-      <text class="plugin-state" show="{{!kbShow}}">{{pluginOnline ? '已连接 AstroBox 插件' : '未连接 AstroBox 插件（真实登录需要它）'}}</text>
+      <text class="plugin-state">{{pluginText}}</text>
     </div>
-
-    <compact-keyboard
-      show="{{kbShow}}"
-      @input="onKbInput"
-      @delete="onKbDelete"
-      @done="onKbDone"
-    ></compact-keyboard>
   </stack>
 </template>
 
@@ -48,15 +67,14 @@ import prompt from '@system.prompt';
 
 export default {
   private: {
-    loginName: '',
-    password: '',
-    maskedPassword: '',
-    active: 0,
-    kbShow: false,
-    submitting: false,
-    tip: '',
+    mode: 'guest',
+    student: {},
+    avatarText: '学',
     loggedIn: false,
     pluginOnline: false,
+    pluginText: '',
+    refreshing: false,
+    tip: '',
   },
   onInit() {
     this.service = this.$app.$def.getService();
@@ -67,89 +85,66 @@ export default {
   },
   onShow() {
     this.syncState();
+    this.refresh(true);
   },
   onDestroy() {
     if (this._unsub) this._unsub();
   },
   syncState() {
     const s = this.service.getState();
+    this.mode = s.mode;
     this.loggedIn = s.mode !== 'guest';
+    this.student = s.student || {};
+    const name = this.student.name ? String(this.student.name) : '';
+    this.avatarText = name ? name.slice(0, 1) : '学';
     this.pluginOnline = Boolean(s.pluginOnline);
+    if (this.pluginOnline) {
+      this.pluginText = this.mode === 'online'
+        ? '● 已连接 AstroBox 插件 · 数据来自智学网'
+        : '● 已连接 AstroBox 插件（还没导入 Cookie）';
+    } else {
+      this.pluginText = '○ 未接入 AstroBox 插件：需通过 AstroBox 连接手环后在线读取';
+    }
   },
   goBack() {
-    this.kbShow = false;
     router.back();
   },
-  focusField(idx) {
-    this.active = idx;
-    this.kbShow = true;
-    this.tip = '';
+  // Vela 会把事件对象作为第一个参数传进来，不能直接绑 refresh（否则 silent 为真）
+  onRefreshClick() {
+    this.refresh(false);
   },
-  updateMask() {
-    let mask = '';
-    for (let i = 0; i < this.password.length; i += 1) mask += '•';
-    this.maskedPassword = mask;
-  },
-  onKbInput(evt) {
-    const ch = evt && evt.detail && evt.detail.char;
-    if (!ch) return;
-    if (this.active === 1) {
-      if (this.loginName.length >= 32) return;
-      this.loginName = this.loginName + ch;
-    } else if (this.active === 2) {
-      if (this.password.length >= 32) return;
-      this.password = this.password + ch;
-      this.updateMask();
+  async refresh(silent) {
+    if (this.refreshing) return;
+    if (!silent) {
+      this.refreshing = true;
+      this.tip = '';
     }
-  },
-  onKbDelete() {
-    if (this.active === 1) {
-      this.loginName = this.loginName.slice(0, -1);
-    } else if (this.active === 2) {
-      this.password = this.password.slice(0, -1);
-      this.updateMask();
-    }
-  },
-  onKbDone() {
-    this.kbShow = false;
-    this.active = 0;
-  },
-  async submit() {
-    if (this.submitting) return;
-    const name = String(this.loginName || '').trim();
-    if (!name) {
-      this.tip = '请先输入学生账号';
-      this.focusField(1);
-      return;
-    }
-    if (!this.password) {
-      this.tip = '请先输入密码';
-      this.focusField(2);
-      return;
-    }
-    this.submitting = true;
-    this.kbShow = false;
-    this.active = 0;
-    this.tip = '';
     try {
-      await this.service.login(name, this.password);
-      prompt.showToast({ message: '登录成功' });
-      router.back();
+      const res = await this.service.refreshFromPlugin();
+      this.syncState();
+      if (res.online && res.loggedIn) {
+        if (!silent) {
+          prompt.showToast({ message: '已登录：' + ((res.student && res.student.name) || '学生') });
+          router.back();
+        }
+      } else if (!silent) {
+        if (!res.online) {
+          this.tip = '未连接 AstroBox 插件，请确认手环与 AstroBox 已连接';
+        } else {
+          this.tip = '插件在线，但还没导入智学网 Cookie：请在电脑插件里导入后再刷新';
+        }
+      }
     } catch (e) {
-      this.tip = (e && e.message) || '登录失败，请稍后重试';
+      if (!silent) this.tip = (e && e.message) || '查询失败，请稍后重试';
     }
-    this.submitting = false;
+    this.refreshing = false;
   },
   async useDemo() {
-    this.kbShow = false;
-    this.active = 0;
     await this.service.loginDemo();
     prompt.showToast({ message: '已进入演示数据' });
     router.back();
   },
   async doLogout() {
-    this.kbShow = false;
-    this.active = 0;
     await this.service.logout();
     prompt.showToast({ message: '已退出登录' });
     router.back();
@@ -160,56 +155,102 @@ export default {
 <style>
 @import "../../common/app.css";
 
-.field-card {
+.acct-card {
   flex-shrink: 0;
   width: 196px;
-  height: 50px;
-  padding-left: 12px;
-  padding-right: 12px;
-  border-radius: 18px;
-  background-color: #121a2b;
-  border: 2px solid #1c2740;
-  flex-direction: row;
-  align-items: center;
-  margin-bottom: 8px;
-}
-.field-on {
-  border-color: #2563eb;
+  padding: 8px 12px 8px 12px;
+  border-radius: 20px;
   background-color: #14213d;
+  flex-direction: column;
+  margin-bottom: 6px;
 }
-.field-label {
-  width: 40px;
-  font-size: 15px;
-  line-height: 21px;
-  height: 21px;
+.acct-label {
+  font-size: 11px;
+  line-height: 15px;
+  height: 15px;
   font-weight: bold;
   color: #8fb0e0;
+  margin-bottom: 2px;
 }
-.field-val {
-  flex: 1;
+.acct-body {
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  height: 40px;
+}
+.avatar {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  background-color: #2563eb;
+  align-items: center;
+  justify-content: center;
+  margin-right: 9px;
+}
+.avatar-txt {
   font-size: 17px;
   line-height: 24px;
   height: 24px;
   font-weight: bold;
   color: #ffffff;
+}
+.acct-info {
+  flex: 1;
+  flex-direction: column;
+}
+.acct-name {
+  font-size: 17px;
+  line-height: 23px;
+  height: 23px;
+  font-weight: bold;
+  color: #ffffff;
   lines: 1;
   text-overflow: ellipsis;
 }
-.field-ph {
-  color: #4d6284;
-  font-weight: normal;
-  font-size: 15px;
-  line-height: 24px;
-  height: 24px;
+.acct-sub {
+  font-size: 10px;
+  line-height: 14px;
+  height: 14px;
+  color: #8fa3bf;
+  lines: 1;
+  text-overflow: ellipsis;
 }
+
+.guide-card {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 8px 12px 8px 12px;
+  border-radius: 18px;
+  background-color: #121a2b;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+.guide-title {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  font-weight: bold;
+  color: #ffffff;
+  margin-bottom: 3px;
+}
+.guide-line {
+  font-size: 11px;
+  line-height: 15px;
+  color: #9db2d3;
+  lines: 2;
+  text-overflow: ellipsis;
+  margin-bottom: 2px;
+}
+
 .tip {
   flex-shrink: 0;
   width: 196px;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 11px;
+  line-height: 15px;
   color: #ffb4b4;
   text-align: center;
-  margin-top: 8px;
+  margin-top: 6px;
   lines: 2;
   text-overflow: ellipsis;
 }
@@ -219,12 +260,12 @@ export default {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .extra-link {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
   color: #6ea8ff;
 }
 .extra-warn {
@@ -233,11 +274,11 @@ export default {
 .plugin-state {
   flex-shrink: 0;
   width: 196px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 10px;
+  line-height: 14px;
   color: #4f6285;
   text-align: center;
-  margin-top: 10px;
+  margin-top: 6px;
   lines: 2;
   text-overflow: ellipsis;
 }

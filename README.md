@@ -2,14 +2,15 @@
 
 适配 **小米手环 11（Vela 快应用，212×520）** 的智学网「学情报告」小应用。
 
-只保留智学网里最有用的那一块：**学情报告**（考试列表 → 考试报告：总分、班级/年级排名、各科成绩），
-并把**学生账户**固定放在首页最顶上。打开手环就能看考试报告。
+只保留智学网里最有用的那一块：**学情报告**（考试列表 → 考试报告：总分、排名、各科成绩），
+并把**学生账户**固定放在首页最顶上。在电脑 AstroBox 的配套插件里导入一次智学网登录状态，
+手环上就能直接打开真实考试报告。
 
-| 首页（学生账户置顶 + 学情报告） | 考试报告 | 登录页 · 内置数字键盘 |
-| --- | --- | --- |
-| ![首页](docs/screenshots/01-home.png) | ![考试报告](docs/screenshots/02-report.png) | ![键盘](docs/screenshots/03-keyboard.png) |
+| 首页（学生账户置顶 + 学情报告） | 考试报告 |
+| --- | --- |
+| ![首页](docs/screenshots/01-home.png) | ![考试报告](docs/screenshots/02-report.png) |
 
-> 没有账号也能体验：首页点「先看演示数据」（或登录页「用演示数据体验」），
+> 没有账号也能体验：首页点「先看演示数据」（或学生账户页「用演示数据体验」），
 > 会加载内置的虚构学生与 4 场示例考试，全程本地离线。
 
 ---
@@ -20,12 +21,38 @@
 - **学情报告**：考试卡片列表（期末/考试徽标、考试名称、日期 · 状态）→ 点开查看 **考试报告**：
   - 考试名称与日期
   - 总分 / 满分
-  - 班级排名、年级排名
+  - 班级排名、年级排名（智学网接口直接返回排名时才显示）
   - 各科成绩（科目色点、得分、满分）
-- **登录页**：账号 + 密码输入，自带 212px 宽三态键盘（数字 / 字母 / 符号），可切换演示模式、退出登录。
-- **两种数据来源**：
+- **学生账户页**：当前账户卡片、登录引导（在电脑 AstroBox 插件里导入 Cookie）、「刷新登录状态」、
+  「用演示数据体验」、「退出登录」、插件连接状态。
+- **三种数据来源**：
+  - `guest` 未登录：学生账户显示「未登录」，提示登录方法；
   - `demo` 演示模式：内置 `src/common/mockData.js`，离线可用；
   - `online` 在线模式：通过 **AstroBox 插件「腕上智学网助手」** 代为访问智学网（手环本身没有 `@system.fetch`，不能直接联网）。
+
+## 在线模式怎么用（三步）
+
+> 智学网学生端的账号密码登录走 `open.changyan.com` 的 SSO 并会触发极验验证码，
+> 无法在硬件资源有限的手环侧完成；所以**登录在电脑上做一次**，手环只向插件要数据。
+
+1. **电脑上准备插件**
+   - 安装 [AstroBox](https://abox.run/)（实测 2.2.6）并让手环连上 AstroBox（真机）；
+   - 安装配套插件：把 `plugin/dist/` 里的 `manifest.json`、`icon.png`、`wrist_zhixue_plugin.wasm`
+     放进 `%APPDATA%\moe.astralsight.astrobox\plugins\腕上智学网助手\`，
+     或直接把 `plugin/dist/WristZhixue-0.2.0.abp` 导入 AstroBox。
+2. **在插件里导入智学网登录状态**
+   - 打开 AstroBox 里「腕上智学网助手」插件页；
+   - 点「打开智学网登录」，在浏览器里登录学生账号（可能需要过验证码）；
+   - 按 F12 → Network，点任意一条 `zhixue.com` 请求 → 复制请求头里 `Cookie` 这一整行的值
+     （或右键 → Copy → Copy as cURL 整段复制，插件会自动截取其中的 Cookie）；
+   - 回到插件，把内容粘到输入框（或点「读取剪贴板」），点「导入并登录」，
+     看到「已登录智学网：某某」即成功。
+3. **回到手环**
+   - 打开「腕上智学网」，首页学生账户会自动变成真实学生信息，下面列出考试；
+   - 若没自动刷新：进学生账户页点「刷新登录状态」。
+   - 之后点任意一场考试即可看考试报告。
+
+> 退出：手环学生账户页点「退出登录」，或插件页点「退出登录」。
 
 ## 目录结构
 
@@ -38,15 +65,18 @@
 │  │  ├─ app.css              公共样式（212×520，顶部/底部 56px 安全区）
 │  │  ├─ mockData.js          演示数据
 │  │  ├─ zhixueClient.js      @system.interconnect 客户端（JSON 请求/响应 + ping）
-│  │  ├─ zhixueService.js     状态机：guest / demo / online，本地会话持久化
+│  │  ├─ zhixueService.js     状态机：guest / demo / online，本地会话持久化，向插件同步登录态
 │  │  └─ logo.png             应用图标
-│  ├─ components/CompactKeyboard.ux   212px 宽内置键盘（数字/字母/符号）
+│  ├─ components/CompactKeyboard.ux   旧版登录页用的内置键盘（v1.1.0 起已弃用，保留备查）
 │  └─ pages/
 │     ├─ index/               首页：学生账户卡 + 学情报告考试列表
-│     ├─ login/               学生账户登录页（账号/密码/演示/退出）
+│     ├─ login/               学生账户页（当前账户 / 登录引导 / 刷新登录状态 / 演示 / 退出）
 │     └─ report/              考试报告页（总分/排名/各科成绩）
 ├─ scripts/build-rpk.cjs      一键构建脚本（aiot-toolkit）→ dist/腕上智学网.build.rpk
 ├─ plugin/                    AstroBox 插件（Rust / wasm32-wasip2）源码
+│  ├─ src/lib.rs              WASI HTTP 访问智学网 + interconnect 协议 + 插件控制台界面
+│  ├─ build.ps1               插件打包脚本（→ plugin/dist/*.wasm、*.abp）
+│  ├─ manifest.json / Cargo.toml / icon.png
 ├─ docs/screenshots/          模拟器截图
 ├─ package.json / package-lock.json
 └─ LICENSE (MIT)
@@ -73,10 +103,13 @@ adb shell pm install /data/app/com.wrist.zhixue.rpk     # onInstallResult: com.w
 adb shell am start com.wrist.zhixue
 ```
 
+> 模拟器里没有手机 / AstroBox 的 interconnect 通道，只能验证「未登录 / 演示数据 / 学生账户页 / 离线提示」；
+> 真实在线数据需要真机 + AstroBox 连接手环。
+
 ### 在真机（小米手环 11）上安装
 
 `.rpk` 可以通过 AstroBox 的第三方应用安装能力（`thirdpartyapp`）或小米手环的快应用安装工具装进手环；
-装好后在手表应用列表里找到「腕上智学网」即可。
+装好后在手表应用列表里找到「腕上智学网」即可。插件页的「在手环上打开应用」按钮可以在装好后从电脑直接拉起。
 
 ## 在线模式：AstroBox 插件「腕上智学网助手」
 
@@ -86,31 +119,66 @@ adb shell am start com.wrist.zhixue
 手环快应用（@system.interconnect）
         │  { v:1, type:"request", id, action, payload }
         ▼
-AstroBox 插件 腕上智学网助手（WASM，waki WASI HTTP）
-        │  访问 zhixue.com 学情报告接口
+AstroBox 插件 腕上智学网助手（WASM，WASI HTTP）
+        │  带 Cookie + 鉴权头访问 zhixue.com 学情报告接口
         ▼
    { v:1, type:"response", id, ok:true, result } / { ok:false, error }
 ```
 
-支持 action：`ping` / `login` / `logout` / `exams` / `report`。
-协议实现见 `src/common/zhixueClient.js` 与 `plugin/src/lib.rs`。
+- 手环 → 插件支持 action：`ping` / `logout` / `status` / `exams` / `report`；
+  `ping` 的响应里带 `loggedIn` 与 `student`（学生信息），所以手环首页每次显示时都能自动同步登录态。
+- `login` 只由插件控制台调用（`payload.cookie`），手环端不再收集账号密码。
+- 鉴权：按智学网学生端要求带 `authbizcode: 0001`、`authguid`（每次随机 uuid）、`authtimestamp`、
+  `authtoken = md5(guid + timestamp + "iflytek!@#123student")`，并从 `/container/app/token/getToken` 取 `XToken`。
+- 用到的接口：
+  - `GET /container/container/student/account/` 学生信息（姓名、学校、班级）
+  - `GET /zhixuebao/base/common/academicYear` 学年
+  - `GET /zhixuebao/report/exam/getUserExamList` 考试列表（按学年分页）
+  - `GET /zhixuebao/report/exam/getReportMain?examId=` 考试报告（总分、各科 `paperList`）
+- 协议实现见 `src/common/zhixueClient.js` 与 `plugin/src/lib.rs`。
 
 ### 编译插件（需要 Rust）
 
+> **工具链有坑**：AstroBox 2.2.6（api_level 3）只接受 `wasi:cli/exit@0.2.0 ~ 0.2.6`。
+> 用 Rust 1.100（stable）编出来的组件会导入 `wasi:cli/exit@0.2.12`，加载时报
+> `component imports instance wasi:cli/exit@0.2.12, but a matching implementation was not found in the linker`。
+> 请固定用 **Rust 1.94.0** 构建；Windows 上没有 MSVC linker 时选 gnu 宿主工具链。
+
 ```powershell
-rustup target add wasm32-wasip2
+rustup toolchain install 1.94.0-x86_64-pc-windows-gnu
+rustup target add wasm32-wasip2 --toolchain 1.94.0-x86_64-pc-windows-gnu
 powershell -ExecutionPolicy Bypass -File plugin\build.ps1
-# 产物：plugin\dist\WristZhixue-0.1.0.abp（安装进 AstroBox 即可）
+# 产物：plugin\dist\wrist_zhixue_plugin.wasm、WristZhixue-0.2.0.abp
 ```
 
-### ⚠️ 已知限制（请先读）
+插件开发注意：
+- 插件控制台界面事件（`on_ui_event_v3`）里的网络等异步处理要像官方 BandTotp 插件那样用 `block_on` 同步完成后
+  再返回 `FutureReader`，否则宿主在事件返回后不再驱动游离的 `spawn` 任务，点击按钮会毫无反应；
+- 宿主传给事件处理函数的第一个参数是事件对象（`evt`），不要把带默认逻辑的方法直接绑到 `@click`。
 
-- **账号密码登录**：智学网学生端的账号密码登录走 `open.changyan.com` 的 SSO，并可能触发极验验证码，
-  WASI 插件里无法完成。插件当前只接受 **浏览器 Cookie** 方式登录（`login` 的 `payload.cookie`），
-  手环端登录页目前只收集账号/密码，所以**在线模式尚未与手环端界面打通**；
-- 智学网接口的 JSON 字段名是按公开资料整理的（解析函数为宽松匹配），**未在真实账号上验证**，
-  实际字段不同时调整 `plugin/src/lib.rs` 里的 `find_string / find_f64` 候选键即可；
-- 快应用端（界面、演示数据、交互、滚动、登录页与键盘）已在 212×520 Vela 模拟器中完整实测。
+### ⚠️ 已知限制与实测程度（请先读）
+
+- **需要真实账号的 Cookie**：本项目没有内置任何账号；Cookie 失效后插件会提示
+  「智学网响应不是合法 JSON（Cookie 可能已失效）」或「Cookie 无效或已过期」，重新登录再导入即可。
+  Cookie 里缺 `loginUserName` 时插件会自动补 `uname = base64(loginUserName)`。
+- **已实测**：
+  - 插件在 AstroBox 2.2.6 中加载、实例化、`on_load` 正常；控制台按钮（打开登录页 / 导入并登录 / 退出登录 /
+    刷新设备 / 读取剪贴板）事件均能触发并刷新界面；
+  - 用假 Cookie 验证了完整链路：插件 → WASI HTTP → 智学网 → 解析失败提示「Cookie 可能已失效」（说明网络请求真的发出去了）；
+  - 快应用端在 212×520 Vela 模拟器中实测：首页（演示/未登录）、学生账户页、刷新登录状态（离线提示）、
+    演示数据登录/退出、考试列表 → 考试报告。
+- **未经真实账号数据验证**：
+  - 真机 + AstroBox 的 interconnect 在线链路（本机手环未连接，无法端到端验证真实成绩字段）；
+  - 智学网接口字段名按公开的 `zhixuewang-python` 实现整理，解析函数（`find_string / find_f64`）为宽松匹配；
+  - 排名：`getReportMain` 不直接返回班级/年级排名，zhixuewang 是用 `getLevelTrend/getSubjectDiagnosis`
+    的百分位换算的（公式未完全确认），本项目**不做换算**——接口直接带排名字段才显示，否则手环上隐藏排名行。
+- 「读取剪贴板」依赖 AstroBox 宿主剪贴板接口，个别环境读取失败时会提示手动粘贴到输入框。
+
+## 版本记录
+
+- **v1.1.0**（2026-12-22）：在线模式打通——插件重写为 Cookie 导入控制台（WASI HTTP 访问真实智学网接口），
+  手环端改为「刷新登录状态 + 演示数据」的学生账户页，首页自动同步插件登录态。
+- **v1.0.0**：初始版本（界面、演示数据、本地模拟器验证；在线模式仅有协议骨架）。
 
 ## 许可
 
