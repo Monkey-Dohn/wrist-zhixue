@@ -115,16 +115,16 @@ export const DEMO_REPORTS = {
 
 /** 学科主题色（用于成绩列表左侧的小圆点） */
 export const SUBJECT_COLORS = {
-  语文: '#f97316',
-  数学: '#3b82f6',
-  英语: '#a855f7',
-  物理: '#06b6d4',
-  化学: '#22c55e',
-  生物: '#84cc16',
-  政治: '#ef4444',
-  历史: '#eab308',
-  地理: '#14b8a6',
-  技术: '#64748b',
+  语文: '#E8771B',
+  数学: '#2F70D8',
+  英语: '#7C4DDB',
+  物理: '#0A8FA8',
+  化学: '#149447',
+  生物: '#5B9A16',
+  政治: '#D33A3A',
+  历史: '#B27A08',
+  地理: '#0E9384',
+  技术: '#5B6B82',
 };
 
 export function getSubjectColor(name) {
@@ -134,6 +134,6 @@ export function getSubjectColor(name) {
   for (let i = 0; i < text.length; i += 1) {
     hash = (hash * 31 + text.charCodeAt(i)) % 360;
   }
-  const palette = ['#3b82f6', '#a855f7', '#06b6d4', '#22c55e', '#f97316', '#eab308', '#ef4444', '#14b8a6'];
+  const palette = ['#2F70D8', '#7C4DDB', '#0A8FA8', '#149447', '#E8771B', '#B27A08', '#D33A3A', '#0E9384'];
   return palette[Math.abs(hash) % palette.length];
 }

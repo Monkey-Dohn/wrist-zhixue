@@ -38,9 +38,9 @@
             </div>
           </div>
 
-          <!-- 离线趋势：与上一场（更早一场）考试比较，数据来自本地缓存 -->
+          <!-- 离线趋势：每科各自和上一场同科考试比较；总分只在科目完全一致时比较，数据来自本地缓存 -->
           <div if="{{hasTrend}}" class="trend-card">
-            <text class="trend-title">较上次 · {{trendTitle}}</text>
+            <text class="trend-title">{{trendTitle}}</text>
             <div class="trend-row" show="{{trendTotalText || trendRankText}}">
               <text if="{{trendTotalText}}" class="trend-pill {{trendTotalCls}}">{{trendTotalText}}</text>
               <text if="{{trendRankText}}" class="trend-pill {{trendRankCls}}">{{trendRankText}}</text>
@@ -140,6 +140,7 @@ export default {
     }
   },
   applyReport(r) {
+    this._curSubjectCount = (r.subjects || []).length;
     this.updateTrend();
     const deltas = this._deltas || {};
     const subjects = (r.subjects || []).map((s) => {
@@ -169,23 +170,28 @@ export default {
       return;
     }
     this.hasTrend = true;
-    let name = shortExamName(t.prevName);
-    name = name.replace(/^第[一二]学期/, '');
-    if (name.length > 9) name = name.slice(0, 9) + '…';
-    this.trendTitle = name;
+    if (t.prevName) {
+      let name = shortExamName(t.prevName);
+      // 考试名末尾（周测5、模拟2）最能区分是哪一场，超长时保留末尾而不是开头
+      if (name.length > 16) name = '…' + name.slice(name.length - 15);
+      this.trendTitle = '较上次 · ' + name;
+    } else {
+      this.trendTitle = '较上次同科';
+    }
 
     const d = t.totalDelta;
+    const scoreLabel = this._curSubjectCount === 1 ? '成绩' : '总分';
     if (d === null) {
       this.trendTotalText = '';
       this.trendTotalCls = 'trend-flat';
     } else if (d > 0) {
-      this.trendTotalText = '总分 +' + d;
+      this.trendTotalText = scoreLabel + ' +' + d;
       this.trendTotalCls = 'trend-up';
     } else if (d < 0) {
-      this.trendTotalText = '总分 ' + d;
+      this.trendTotalText = scoreLabel + ' ' + d;
       this.trendTotalCls = 'trend-down';
     } else {
-      this.trendTotalText = '总分 持平';
+      this.trendTotalText = scoreLabel + ' 持平';
       this.trendTotalCls = 'trend-flat';
     }
 
@@ -204,10 +210,13 @@ export default {
       this.trendRankCls = 'trend-flat';
     }
 
-    if (!t.subCount) {
+    if (!t.subCount || (this._curSubjectCount === 1 && (t.totalDelta !== null || t.rankDelta !== null))) {
       this.trendSubjText = '';
     } else if (t.bestSub && t.worstSub && t.bestSub.delta === 0 && t.worstSub.delta === 0) {
-      this.trendSubjText = '各科与上次持平';
+      this.trendSubjText = '各科与上次同科持平';
+    } else if (t.subCount === 1 && t.bestSub) {
+      const one = t.bestSub;
+      this.trendSubjText = one.name + (one.delta > 0 ? ' 提高 ' + one.delta + ' 分' : one.delta < 0 ? ' 下降 ' + -one.delta + ' 分' : ' 持平');
     } else {
       const parts = [];
       if (t.bestSub && t.bestSub.delta > 0) {
@@ -216,7 +225,7 @@ export default {
       if (t.worstSub && t.worstSub.delta < 0) {
         parts.push('退步最多 ' + t.worstSub.name + ' ' + t.worstSub.delta);
       }
-      this.trendSubjText = parts.join(' · ');
+      this.trendSubjText = parts.join(' · ') || '各科与上次同科持平';
     }
   },
   updateNote() {
@@ -259,24 +268,28 @@ export default {
   width: 196px;
   padding: 12px 12px 10px 12px;
   border-radius: 22px;
-  background-color: #14213d;
+  background-color: #DDF6F1;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #BEE9E2;
   flex-direction: column;
   margin-bottom: 8px;
 }
 .hero-name {
-  font-size: 16px;
-  line-height: 22px;
-  height: 44px;
+  width: 172px;
+  font-size: 15px;
+  line-height: 21px;
+  height: 63px;
   font-weight: bold;
-  color: #ffffff;
-  lines: 2;
+  color: #0B4F49;
+  lines: 3;
   text-overflow: ellipsis;
 }
 .hero-date {
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #8fa3bf;
+  color: #3B7F78;
   margin-top: 3px;
 }
 
@@ -285,7 +298,10 @@ export default {
   width: 196px;
   padding: 12px 12px 12px 12px;
   border-radius: 22px;
-  background-color: #121a2b;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: column;
   align-items: center;
   margin-bottom: 8px;
@@ -294,7 +310,8 @@ export default {
   font-size: 13px;
   line-height: 18px;
   height: 18px;
-  color: #8fb0e0;
+  color: #0B8F83;
+  font-weight: bold;
   letter-spacing: 2px;
 }
 .total-row {
@@ -305,7 +322,7 @@ export default {
 .total-score {
   font-size: 44px;
   font-weight: bold;
-  color: #ffffff;
+  color: #12363C;
   line-height: 56px;
   height: 56px;
 }
@@ -313,7 +330,7 @@ export default {
   font-size: 15px;
   line-height: 20px;
   height: 20px;
-  color: #7f93b3;
+  color: #6E858A;
   margin-left: 4px;
   margin-bottom: 8px;
 }
@@ -325,7 +342,7 @@ export default {
 .rank-chip {
   padding: 4px 10px;
   border-radius: 12px;
-  background-color: #1c2c4e;
+  background-color: #DDF6F1;
   margin-left: 3px;
   margin-right: 3px;
 }
@@ -333,7 +350,7 @@ export default {
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #8ec5ff;
+  color: #0B7F73;
   font-weight: bold;
 }
 
@@ -343,16 +360,20 @@ export default {
   width: 196px;
   padding: 9px 12px 9px 12px;
   border-radius: 18px;
-  background-color: #101c33;
+  background-color: #F1FBF9;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #CBE9E4;
   flex-direction: column;
   margin-bottom: 8px;
 }
 .trend-title {
   font-size: 11px;
-  line-height: 16px;
-  height: 16px;
-  color: #8fb0e0;
-  lines: 1;
+  line-height: 15px;
+  height: 30px;
+  color: #3C7973;
+  font-weight: bold;
+  lines: 2;
   text-overflow: ellipsis;
 }
 .trend-row {
@@ -370,21 +391,21 @@ export default {
   font-weight: bold;
 }
 .trend-up {
-  color: #6ee7a8;
-  background-color: #123322;
+  color: #0B8A58;
+  background-color: #DDF6EA;
 }
 .trend-down {
-  color: #ff9c9c;
-  background-color: #3a1a1f;
+  color: #B23A3A;
+  background-color: #FCE9E9;
 }
 .trend-flat {
-  color: #9db2d3;
-  background-color: #1c2c4e;
+  color: #56787D;
+  background-color: #E5F2F0;
 }
 .trend-sub {
   font-size: 11px;
   line-height: 16px;
-  color: #9db2d3;
+  color: #4B7571;
   margin-top: 6px;
   lines: 2;
   text-overflow: ellipsis;
@@ -397,7 +418,7 @@ export default {
   line-height: 21px;
   height: 21px;
   font-weight: bold;
-  color: #ffffff;
+  color: #14343B;
   margin-bottom: 6px;
   padding-left: 4px;
 }
@@ -407,7 +428,10 @@ export default {
   height: 40px;
   padding: 8px 12px 8px 12px;
   border-radius: 16px;
-  background-color: #121a2b;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: row;
   align-items: center;
   margin-bottom: 5px;
@@ -424,7 +448,7 @@ export default {
   line-height: 22px;
   height: 22px;
   font-weight: bold;
-  color: #ffffff;
+  color: #1B333A;
   lines: 1;
   text-overflow: ellipsis;
 }
@@ -434,14 +458,14 @@ export default {
   line-height: 24px;
   height: 24px;
   font-weight: bold;
-  color: #ffffff;
+  color: #0B5B55;
 }
 .subj-full {
   flex-shrink: 0;
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #7f93b3;
+  color: #6E858A;
   margin-left: 3px;
 }
 .subj-delta {
@@ -455,34 +479,34 @@ export default {
   font-weight: bold;
 }
 .delta-up {
-  color: #6ee7a8;
-  background-color: #123322;
+  color: #0B8A58;
+  background-color: #DDF6EA;
 }
 .delta-down {
-  color: #ff9c9c;
-  background-color: #3a1a1f;
+  color: #B23A3A;
+  background-color: #FCE9E9;
 }
 .delta-flat {
-  color: #9db2d3;
-  background-color: #1c2c4e;
+  color: #56787D;
+  background-color: #E5F2F0;
 }
 .demo-note {
   flex-shrink: 0;
   margin-top: 6px;
   padding: 4px 12px;
   border-radius: 12px;
-  background-color: #3a2c12;
+  background-color: #FFF3D1;
 }
 .demo-note-txt {
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #fbbf24;
+  color: #986300;
 }
 .note-ok {
-  background-color: #123322;
+  background-color: #DDF6F1;
 }
 .note-txt-ok {
-  color: #6ee7a8;
+  color: #0B7F73;
 }
 </style>

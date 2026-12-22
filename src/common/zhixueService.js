@@ -567,8 +567,11 @@ export function createZhixueService() {
   }
 
   /**
-   * 离线趋势：与缓存里「上一场（更早一场）考试」比较。
-   * 没有上一场或两边报告不全时返回 null。
+   * 离线趋势：每科各自和「更早的、同科且同满分的上一场考试」比较
+   * （22/60 不会去和 62/100 直接相减）；
+   * 总分/排名只有在更早的考试与当前考试科目完全一致、总分满分一致时才比较，
+   * 避免拿 6 科总分去和单科周测比。
+   * 没有任何可比数据时返回 null。
    * （demo 模式也用内置的 4 场演示考试计算，方便在模拟器里看效果）
    */
   function getTrend(examId) {
@@ -581,6 +584,26 @@ export function createZhixueService() {
     return buildTrend(cache.exams, id, (eid) => cache.reports[eid] || null);
   }
 
+  function subjectSetKey(raw) {
+    const subs = Array.isArray(raw && raw.subjects) ? raw.subjects : [];
+    const names = [];
+    for (let i = 0; i < subs.length; i++) {
+      const s = subs[i];
+      if (s && s.name) names.push(String(s.name));
+    }
+    names.sort();
+    return names.join('|');
+  }
+
+  // 满分相同（或双方都没有满分信息）才允许直接相减分数，
+  // 避免 22/60 去和 62/100 比出 -40 这种跨分制的假差值。
+  function fullCompatible(a, b) {
+    const fa = numOrNull(a);
+    const fb = numOrNull(b);
+    if (fa === null || fb === null) return true;
+    return Math.abs(fa - fb) < 0.01;
+  }
+
   function buildTrend(exams, id, getRawReport) {
     let idx = -1;
     for (let i = 0; i < exams.length; i++) {
@@ -589,14 +612,13 @@ export function createZhixueService() {
         break;
       }
     }
-    if (idx < 0 || idx + 1 >= exams.length) return null;
-    const prevExam = exams[idx + 1];
+    if (idx < 0) return null;
     const cur = getRawReport(id);
-    const prev = getRawReport(String(prevExam.id));
-    if (!cur || !prev) return null;
+    if (!cur) return null;
+    const curSubs = Array.isArray(cur.subjects) ? cur.subjects : [];
     const trend = {
-      prevName: prevExam.name || '上次考试',
-      prevDate: prevExam.date || '',
+      prevName: '',
+      prevDate: '',
       totalDelta: null,
       rankDelta: null,
       gradeRankDelta: null,
@@ -605,35 +627,88 @@ export function createZhixueService() {
       subjectDeltas: {},
       subCount: 0,
     };
-    const curTotal = numOrNull(cur.totalScore);
-    const prevTotal = numOrNull(prev.totalScore);
-    if (curTotal !== null && prevTotal !== null) {
-      trend.totalDelta = Math.round((curTotal - prevTotal) * 10) / 10;
-    }
-    if (numOrNull(cur.classRank) && numOrNull(prev.classRank)) {
-      trend.rankDelta = prev.classRank - cur.classRank; // 正数 = 名次前进
-    }
-    if (numOrNull(cur.gradeRank) && numOrNull(prev.gradeRank)) {
-      trend.gradeRankDelta = prev.gradeRank - cur.gradeRank;
-    }
-    const prevMap = {};
-    const prevSubs = Array.isArray(prev.subjects) ? prev.subjects : [];
-    for (let i = 0; i < prevSubs.length; i++) {
-      const s = prevSubs[i];
-      if (s && s.name) prevMap[s.name] = numOrNull(s.score);
-    }
-    const curSubs = Array.isArray(cur.subjects) ? cur.subjects : [];
+    let singlePrevExam = null;
+
+    // 1) 每科单独往上找：最近的、同科、同满分且有有效分数的一场考试
     for (let i = 0; i < curSubs.length; i++) {
       const s = curSubs[i];
       if (!s || !s.name) continue;
       const a = numOrNull(s.score);
-      const b = prevMap[s.name];
-      if (a === null || typeof b !== 'number') continue;
-      const d = Math.round((a - b) * 10) / 10;
-      trend.subCount += 1;
-      trend.subjectDeltas[s.name] = d;
-      if (!trend.bestSub || d > trend.bestSub.delta) trend.bestSub = { name: s.name, delta: d };
-      if (!trend.worstSub || d < trend.worstSub.delta) trend.worstSub = { name: s.name, delta: d };
+      if (a === null) continue;
+      for (let j = idx + 1; j < exams.length; j++) {
+        const older = getRawReport(String(exams[j].id));
+        if (!older) continue;
+        const olderSubs = Array.isArray(older.subjects) ? older.subjects : [];
+        let matchScore = null;
+        for (let k = 0; k < olderSubs.length; k++) {
+          const os = olderSubs[k];
+          if (os && os.name === s.name && fullCompatible(s.standardScore, os.standardScore)) {
+            const v = numOrNull(os.score);
+            if (v !== null) {
+              matchScore = v;
+              break;
+            }
+          }
+        }
+        if (matchScore === null) continue;
+        const d = Math.round((a - matchScore) * 10) / 10;
+        trend.subCount += 1;
+        trend.subjectDeltas[s.name] = d;
+        if (!trend.bestSub || d > trend.bestSub.delta) trend.bestSub = { name: s.name, delta: d };
+        if (!trend.worstSub || d < trend.worstSub.delta) trend.worstSub = { name: s.name, delta: d };
+        // 单科考试：该科找到的上一场同科考试就是本次唯一基线
+        if (curSubs.length === 1) {
+          singlePrevExam = older;
+          if (!trend.prevName) {
+            trend.prevName = exams[j].name || '上次考试';
+            trend.prevDate = exams[j].date || '';
+          }
+        }
+        break;
+      }
+    }
+
+    // 2) 总分 / 排名：只和上一场「科目集合完全相同、且总分满分相同」的考试比；
+    //    单科考试只沿用第 1 步找到的同一场基线，绝不另找一场导致总分与单科基线打架。
+    const curKey = subjectSetKey(cur);
+    if (curKey) {
+      if (curSubs.length === 1) {
+        const older = singlePrevExam;
+        if (older && subjectSetKey(older) === curKey && fullCompatible(cur.standardScore, older.standardScore)) {
+          const curTotal = numOrNull(cur.totalScore);
+          const prevTotal = numOrNull(older.totalScore);
+          if (curTotal !== null && prevTotal !== null) {
+            trend.totalDelta = Math.round((curTotal - prevTotal) * 10) / 10;
+          }
+          if (numOrNull(cur.classRank) && numOrNull(older.classRank)) {
+            trend.rankDelta = older.classRank - cur.classRank;
+          }
+          if (numOrNull(cur.gradeRank) && numOrNull(older.gradeRank)) {
+            trend.gradeRankDelta = older.gradeRank - cur.gradeRank;
+          }
+        }
+      } else {
+        for (let j = idx + 1; j < exams.length; j++) {
+          const older = getRawReport(String(exams[j].id));
+          if (!older) continue;
+          if (subjectSetKey(older) !== curKey) continue;
+          if (!fullCompatible(cur.standardScore, older.standardScore)) continue;
+          trend.prevName = exams[j].name || '上次考试';
+          trend.prevDate = exams[j].date || '';
+          const curTotal = numOrNull(cur.totalScore);
+          const prevTotal = numOrNull(older.totalScore);
+          if (curTotal !== null && prevTotal !== null) {
+            trend.totalDelta = Math.round((curTotal - prevTotal) * 10) / 10;
+          }
+          if (numOrNull(cur.classRank) && numOrNull(older.classRank)) {
+            trend.rankDelta = older.classRank - cur.classRank; // 正数 = 名次前进
+          }
+          if (numOrNull(cur.gradeRank) && numOrNull(older.gradeRank)) {
+            trend.gradeRankDelta = older.gradeRank - cur.gradeRank;
+          }
+          break;
+        }
+      }
     }
     return trend;
   }

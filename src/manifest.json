@@ -1,8 +1,8 @@
 {
   "package": "com.wrist.zhixue",
   "name": "腕上智学网",
-  "versionName": "1.2.0",
-  "versionCode": 4,
+  "versionName": "1.2.3",
+  "versionCode": 7,
   "minPlatformVersion": 1000,
   "icon": "/common/logo.png",
   "deviceTypeList": [

@@ -1,6 +1,7 @@
 <template>
   <stack class="root">
-    <div class="content">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
       <div class="topbar">
         <div class="back-btn" @click="goBack">
           <text class="back-glyph">‹</text>
@@ -37,12 +38,12 @@
         </div>
       </div>
 
-      <!-- 登录引导：真正的登录在电脑 AstroBox 插件里完成 -->
+      <!-- 登录引导：真正的登录在手机 AstroBox 插件里完成 -->
       <div class="guide-card">
         <text class="guide-title">怎么登录智学网</text>
-        <text class="guide-line">① 电脑打开 AstroBox →「腕上智学网助手」</text>
-        <text class="guide-line">② 点「打开智学网登录」登录后，把请求里的 Cookie 粘贴到插件并点「导入并登录」</text>
-        <text class="guide-line">③ 回到手环，点下面的「刷新登录状态」</text>
+        <text class="guide-line">① 点「打开智学网登录」，在浏览器登录智学网</text>
+        <text class="guide-line">② 回到插件，粘贴 Cookie 并点「导入并登录」</text>
+        <text class="guide-line">③ 回到手环，点下方「刷新登录状态」</text>
       </div>
 
       <div class="primary-btn {{refreshing ? 'primary-btn-off' : ''}}" @click="onRefreshClick">
@@ -66,7 +67,8 @@
       </div>
 
       <text class="plugin-state">{{pluginText}}</text>
-    </div>
+      </div>
+    </scroll>
   </stack>
 </template>
 
@@ -172,7 +174,7 @@ export default {
         if (!res.online) {
           this.tip = '未连接 AstroBox 插件，请确认手环与 AstroBox 已连接';
         } else {
-          this.tip = '插件在线，但还没导入智学网 Cookie：请在电脑插件里导入后再刷新';
+          this.tip = '插件在线，但还没导入智学网 Cookie：请在手机插件里导入后再刷新';
         }
       }
     } catch (e) {
@@ -225,143 +227,154 @@ export default {
 .acct-card {
   flex-shrink: 0;
   width: 196px;
-  padding: 7px 12px 7px 12px;
-  border-radius: 20px;
-  background-color: #14213d;
+  padding: 10px 12px 10px 12px;
+  border-radius: 22px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: column;
-  margin-bottom: 5px;
+  margin-bottom: 7px;
 }
 .acct-label {
-  font-size: 11px;
-  line-height: 15px;
-  height: 15px;
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
   font-weight: bold;
-  color: #8fb0e0;
-  margin-bottom: 2px;
+  color: #0B8F83;
+  margin-bottom: 3px;
 }
 .acct-body {
   flex-shrink: 0;
   flex-direction: row;
   align-items: center;
-  height: 40px;
+  height: 46px;
 }
 .avatar {
   flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border-radius: 17px;
-  background-color: #2563eb;
+  width: 38px;
+  height: 38px;
+  border-radius: 19px;
+  background-color: #DDF6F1;
   align-items: center;
   justify-content: center;
-  margin-right: 9px;
+  margin-right: 10px;
 }
 .avatar-txt {
-  font-size: 17px;
-  line-height: 24px;
-  height: 24px;
+  font-size: 20px;
+  line-height: 26px;
+  height: 26px;
   font-weight: bold;
-  color: #ffffff;
+  color: #0B8F83;
 }
 .acct-info {
   flex: 1;
   flex-direction: column;
 }
 .acct-name {
-  font-size: 17px;
-  line-height: 23px;
-  height: 23px;
+  font-size: 20px;
+  line-height: 27px;
+  height: 27px;
   font-weight: bold;
-  color: #ffffff;
+  color: #14343B;
   lines: 1;
   text-overflow: ellipsis;
 }
 .acct-sub {
-  font-size: 10px;
-  line-height: 14px;
-  height: 14px;
-  color: #8fa3bf;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #5F7A80;
   lines: 1;
   text-overflow: ellipsis;
+  margin-top: 1px;
 }
 
 .guide-card {
   flex-shrink: 0;
   width: 196px;
-  padding: 7px 12px 7px 12px;
-  border-radius: 18px;
-  background-color: #121a2b;
+  padding: 10px 12px 10px 12px;
+  border-radius: 20px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: column;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .guide-title {
-  font-size: 13px;
-  line-height: 18px;
-  height: 18px;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
   font-weight: bold;
-  color: #ffffff;
-  margin-bottom: 2px;
+  color: #14343B;
+  margin-bottom: 4px;
 }
 .guide-line {
-  font-size: 11px;
-  line-height: 15px;
-  color: #9db2d3;
+  font-size: 13px;
+  line-height: 18px;
+  color: #3F666C;
   lines: 2;
   text-overflow: ellipsis;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .sync-row {
   flex-shrink: 0;
   width: 196px;
-  margin-top: 6px;
-  padding: 7px 12px 7px 12px;
-  border-radius: 18px;
-  background-color: #17325f;
+  margin-top: 8px;
+  padding: 9px 12px 9px 12px;
+  border-radius: 20px;
+  background-color: #DDF6F1;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #BEE9E2;
   flex-direction: row;
   align-items: center;
 }
 .sync-row-off {
-  background-color: #1b2a4a;
+  background-color: #D0F0EB;
+  border-color: #C6E8E2;
 }
 .sync-mid {
   flex: 1;
   flex-direction: column;
 }
 .sync-title {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
+  font-size: 16px;
+  line-height: 22px;
+  height: 22px;
   font-weight: bold;
-  color: #ffffff;
+  color: #0A625B;
   lines: 1;
   text-overflow: ellipsis;
 }
 .sync-sub {
-  font-size: 10px;
-  line-height: 14px;
-  height: 14px;
-  color: #8fa3bf;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #3F6E68;
   lines: 1;
   text-overflow: ellipsis;
   margin-top: 2px;
 }
 .sync-arrow {
-  font-size: 20px;
-  line-height: 24px;
-  height: 24px;
-  color: #6ea8ff;
+  font-size: 22px;
+  line-height: 26px;
+  height: 26px;
+  color: #0B8F83;
   margin-left: 6px;
 }
 
 .tip {
   flex-shrink: 0;
   width: 196px;
-  font-size: 11px;
-  line-height: 15px;
-  color: #ffb4b4;
+  font-size: 13px;
+  line-height: 18px;
+  color: #B23A3A;
   text-align: center;
-  margin-top: 6px;
-  lines: 2;
+  margin-top: 7px;
+  lines: 3;
   text-overflow: ellipsis;
 }
 .extra-row {
@@ -370,26 +383,27 @@ export default {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  margin-top: 7px;
+  margin-top: 10px;
 }
 .extra-link {
-  font-size: 13px;
-  line-height: 18px;
-  height: 18px;
-  color: #6ea8ff;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  color: #078C7F;
+  font-weight: bold;
 }
 .extra-warn {
-  color: #ff9c9c;
+  color: #C24B4B;
 }
 .plugin-state {
   flex-shrink: 0;
   width: 196px;
-  font-size: 10px;
-  line-height: 14px;
-  height: 14px;
-  color: #4f6285;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #4F7873;
   text-align: center;
-  margin-top: 5px;
+  margin-top: 8px;
   lines: 1;
   text-overflow: ellipsis;
 }

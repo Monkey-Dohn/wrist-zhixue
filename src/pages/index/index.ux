@@ -3,7 +3,10 @@
     <scroll class="page-scroll" scroll-y="true" bounces="true">
       <div class="content">
         <div class="brand-row">
-          <text class="brand">腕上智学网</text>
+          <div class="brand-main">
+            <image class="brand-logo" src="/common/logo.png"></image>
+            <text class="brand">腕上智学网</text>
+          </div>
           <text class="brand-tag" show="{{demoMode}}">演示</text>
         </div>
 
@@ -55,14 +58,11 @@
         <div
           for="{{item in exams}}"
           tid="id"
-          class="exam-card"
+          class="exam-card card-{{item.nameLines || 2}}"
           @click="openReport(item)"
         >
-          <div class="exam-badge">
-            <text class="exam-badge-txt">{{item.isFinal ? '期末' : '考试'}}</text>
-          </div>
           <div class="exam-mid">
-            <text class="exam-name">{{item.name}}</text>
+            <text class="exam-name name-{{item.nameLines || 2}}">{{item.name}}</text>
             <text class="exam-sub">{{item.date}}{{item.status ? ' · ' + item.status : ''}}</text>
           </div>
           <text class="exam-arrow">›</text>
@@ -180,7 +180,7 @@ export default {
     this.errorText = '';
     try {
       const list = await this.service.getExams(force === true);
-      this.exams = list || [];
+      this.exams = this.decorateExams(list);
     } catch (e) {
       this.exams = [];
       this.errorText = (e && e.message) || '加载失败，点击重试';
@@ -204,6 +204,18 @@ export default {
       this.retry();
     }
   },
+  decorateExams(list) {
+    const arr = list || [];
+    return arr.map((item) => {
+      const text = String(item.name || '');
+      let units = 0;
+      for (let i = 0; i < text.length; i++) {
+        units += text.charCodeAt(i) > 255 ? 1 : 0.56;
+      }
+      const lines = Math.max(1, Math.min(3, Math.ceil(units / 10.6)));
+      return Object.assign({}, item, { nameLines: lines });
+    });
+  },
   openReport(item) {
     router.push({ uri: 'pages/report', params: { examId: item.id } });
   },
@@ -221,28 +233,41 @@ export default {
 .brand-row {
   flex-shrink: 0;
   width: 196px;
-  height: 30px;
+  height: 32px;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 4px;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.brand-main {
+  flex-direction: row;
+  align-items: center;
+}
+.brand-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  margin-right: 6px;
 }
 .brand {
-  font-size: 17px;
+  font-size: 18px;
   line-height: 24px;
   height: 24px;
   font-weight: bold;
-  color: #6f8bb5;
+  color: #0B5B55;
   letter-spacing: 1px;
 }
 .brand-tag {
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #fbbf24;
-  background-color: #3a2c12;
+  color: #9A6500;
+  background-color: #FFF1CC;
   padding: 2px 8px;
   border-radius: 8px;
+  font-weight: bold;
 }
 
 /* —— 学生账户卡片（最顶部） —— */
@@ -251,7 +276,10 @@ export default {
   width: 196px;
   padding: 12px 12px 12px 12px;
   border-radius: 24px;
-  background-color: #14213d;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: column;
   margin-bottom: 12px;
 }
@@ -260,63 +288,64 @@ export default {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 .acct-label {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
-  color: #8fb0e0;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  color: #0B8F83;
   font-weight: bold;
 }
 .acct-link {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
-  color: #6ea8ff;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  color: #05A091;
+  font-weight: bold;
 }
 .acct-body {
   flex-shrink: 0;
   flex-direction: row;
   align-items: center;
-  height: 48px;
+  height: 52px;
 }
 .avatar {
   flex-shrink: 0;
-  width: 40px;
-  height: 40px;
-  border-radius: 20px;
-  background-color: #2563eb;
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #DDF6F1;
   align-items: center;
   justify-content: center;
   margin-right: 10px;
 }
 .avatar-txt {
-  font-size: 20px;
-  line-height: 26px;
-  height: 26px;
-  font-weight: bold;
-  color: #ffffff;
-}
-.acct-info {
-  flex-shrink: 0;
-  width: 122px;
-  flex-direction: column;
-}
-.acct-name {
-  font-size: 20px;
+  font-size: 22px;
   line-height: 28px;
   height: 28px;
   font-weight: bold;
-  color: #ffffff;
+  color: #0B8F83;
+}
+.acct-info {
+  flex-shrink: 0;
+  width: 120px;
+  flex-direction: column;
+}
+.acct-name {
+  font-size: 22px;
+  line-height: 30px;
+  height: 30px;
+  font-weight: bold;
+  color: #14343B;
   lines: 1;
   text-overflow: ellipsis;
 }
 .acct-sub {
-  font-size: 11px;
-  line-height: 16px;
-  height: 16px;
-  color: #8fa3bf;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #6E858A;
   lines: 1;
   text-overflow: ellipsis;
   margin-top: 2px;
@@ -328,17 +357,17 @@ export default {
   padding-bottom: 2px;
 }
 .acct-empty-title {
-  font-size: 20px;
-  line-height: 28px;
-  height: 28px;
+  font-size: 22px;
+  line-height: 30px;
+  height: 30px;
   font-weight: bold;
-  color: #ffffff;
+  color: #14343B;
 }
 .acct-empty-sub {
-  font-size: 13px;
-  line-height: 18px;
-  height: 18px;
-  color: #8fa3bf;
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #6E858A;
   margin-top: 2px;
 }
 
@@ -354,99 +383,105 @@ export default {
   padding-right: 4px;
 }
 .sec-title {
-  font-size: 17px;
-  line-height: 24px;
-  height: 24px;
+  font-size: 18px;
+  line-height: 25px;
+  height: 25px;
   font-weight: bold;
-  color: #ffffff;
+  color: #14343B;
 }
 .sec-count {
   font-size: 12px;
   line-height: 17px;
   height: 17px;
-  color: #7f93b3;
+  color: #5F8480;
 }
 .err-text {
-  color: #ffb4b4;
+  color: #B23A3A;
 }
 .hint-action {
   font-size: 14px;
   line-height: 20px;
   height: 20px;
-  color: #6ea8ff;
+  color: #078C7F;
+  font-weight: bold;
   margin-top: 8px;
 }
 .demo-btn {
   margin-top: 10px;
   padding: 7px 16px;
   border-radius: 16px;
-  background-color: #2563eb;
+  background-color: #05A99A;
 }
 .demo-btn-txt {
   font-size: 15px;
   line-height: 21px;
   height: 21px;
   font-weight: bold;
-  color: #ffffff;
+  color: #FFFFFF;
 }
 
 .exam-card {
   flex-shrink: 0;
   width: 196px;
-  height: 84px;
-  padding: 10px 10px 10px 10px;
-  border-radius: 22px;
-  background-color: #121a2b;
+  padding: 10px 10px 10px 12px;
+  border-radius: 20px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
   flex-direction: row;
   align-items: center;
   margin-bottom: 7px;
 }
-.exam-badge {
-  flex-shrink: 0;
-  width: 38px;
-  height: 38px;
-  border-radius: 19px;
-  background-color: #1c2c4e;
-  align-items: center;
-  justify-content: center;
-  margin-right: 7px;
+.card-1 {
+  height: 58px;
 }
-.exam-badge-txt {
-  font-size: 13px;
-  line-height: 18px;
-  height: 18px;
-  font-weight: bold;
-  color: #8ec5ff;
+.card-2 {
+  height: 76px;
+}
+.card-3 {
+  height: 94px;
 }
 .exam-mid {
-  flex-shrink: 0;
-  width: 112px;
+  flex: 1;
   flex-direction: column;
 }
 .exam-name {
-  font-size: 15px;
-  line-height: 21px;
-  height: 42px;
+  width: 154px;
+  font-size: 14px;
+  line-height: 18px;
   font-weight: bold;
-  color: #ffffff;
-  lines: 2;
+  color: #1B333A;
+  lines: 3;
   text-overflow: ellipsis;
+}
+.name-1 {
+  height: 18px;
+}
+.name-2 {
+  height: 36px;
+}
+.name-3 {
+  height: 54px;
 }
 .exam-sub {
   font-size: 11px;
-  line-height: 16px;
-  height: 16px;
-  color: #7f93b3;
+  line-height: 14px;
+  height: 14px;
+  color: #6E858A;
   margin-top: 2px;
   lines: 1;
   text-overflow: ellipsis;
 }
 .exam-arrow {
+  flex-shrink: 0;
+  width: 14px;
   font-size: 22px;
   line-height: 30px;
   height: 30px;
-  color: #5b6f8f;
-  margin-left: 2px;
+  color: #8CBDB7;
+  margin-left: 4px;
+  text-align: center;
 }
 .foot {
   flex-shrink: 0;
@@ -458,6 +493,6 @@ export default {
   font-size: 11px;
   line-height: 16px;
   height: 16px;
-  color: #4f6285;
+  color: #5E8882;
 }
 </style>

@@ -140,13 +140,13 @@ fn label(text: impl Into<String>, color: &str, size: u32) -> Element {
         .size(size)
 }
 
-fn button(text: &str, bg: &str) -> Element {
+fn button(text: &str, bg: &str, fg: &str) -> Element {
     Element::new(ElementType::Button, Some(text))
         .bg(bg)
-        .text_color("#FFFFFF")
+        .text_color(fg)
         .size(13)
-        .padding(8)
-        .radius(6)
+        .padding(9)
+        .radius(10)
 }
 
 fn render_current() {
@@ -157,7 +157,7 @@ fn render_current() {
 }
 
 fn render(element_id: &str) {
-    let (conn_status, last_action, handled, notice, cookie_input, device_count, registered_count) =
+    let (conn_status, last_action, handled, notice, cookie_input, _device_count, registered_count) =
         with_state(|s| {
             (
                 s.conn_status.clone(),
@@ -183,11 +183,11 @@ fn render(element_id: &str) {
     let header = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Column)
-        .gap(4)
-        .child(label("腕上智学网助手", "#FFFFFF", 18))
+        .gap(3)
+        .child(label("腕上智学网助手", "#0B5B55", 20))
         .child(label(
-            "把智学网「学情报告」下发给小米手环上的「腕上智学网」快应用",
-            "#94A3B8",
+            "把智学网「学情报告」同步到小米手环上的「腕上智学网」",
+            "#4E7378",
             12,
         ));
 
@@ -206,23 +206,24 @@ fn render(element_id: &str) {
         .flex()
         .flex_direction(FlexDirection::Column)
         .gap(4)
-        .padding(10)
-        .radius(8)
-        .bg("#131C2E")
+        .padding(12)
+        .radius(14)
+        .bg("#FFFFFF")
+        .border(1, "#D3EDE8")
         .width_full()
-        .child(label(format!("登录状态：{login_line}"), "#38BDF8", 13))
+        .child(label(format!("登录状态：{login_line}"), "#0B8F83", 14))
         .child(label(
-            format!("手环通道：{conn_status}（已连接设备 {device_count} 台，已注册 {registered_count} 个）"),
-            "#94A3B8",
+            format!("手环通道：{conn_status} · 已注册 {registered_count} 个"),
+            "#3F666C",
             12,
         ))
         .child(label(
             format!("手环请求：已处理 {handled} 次，最近一次 {last_action}"),
-            "#94A3B8",
+            "#3F666C",
             12,
         ));
 
-    let tip_text = "使用步骤：① 点「打开智学网登录」，在弹出的浏览器里登录 zhixue.com（可能需要验证码）；② 按 F12 → Network（网络）→ 刷新后点任意一条 zhixue.com 的请求 → 复制请求头里 Cookie 这一整行的值（或者在请求上右键 → Copy → Copy as cURL，整段复制）；③ 粘贴到下面输入框，或直接点「读取剪贴板」；④ 点「导入并登录」。之后手环上重新打开「腕上智学网」就会显示真实的学情报告。";
+    let tip_text = "使用步骤：① 点「打开智学网登录」，在手机浏览器里登录 zhixue.com；② 回到这里，点「读取剪贴板」或把 Cookie 粘贴到下面输入框；③ 点「导入并登录」。之后手环上重新打开「腕上智学网」即可显示真实学情报告。";
 
     let input_row = Element::new(ElementType::Div, None)
         .flex()
@@ -235,40 +236,65 @@ fn render(element_id: &str) {
                 .prop("placeholder", "在这里粘贴智学网 Cookie 或整段 cURL")
                 .prop("value", &cookie_input)
                 .flex_grow(1.0)
-                .padding(8)
-                .radius(6)
-                .bg("#0F172A")
-                .text_color("#F8FAFC")
+                .padding(10)
+                .radius(10)
+                .bg("#FFFFFF")
+                .border(1, "#BEE9E2")
+                .text_color("#12363C")
                 .size(13)
                 .on(Event::Input, EVT_COOKIE_INPUT),
         )
-        .child(button("读取剪贴板", "#334155").on(Event::Click, EVT_CLIPBOARD))
-        .child(button("导入并登录", "#2563EB").on(Event::Click, EVT_IMPORT));
+        .child(button("读取剪贴板", "#E2F8F4", "#0B7F73").on(Event::Click, EVT_CLIPBOARD))
+        .child(button("导入并登录", "#05A99A", "#FFFFFF").on(Event::Click, EVT_IMPORT));
 
     let actions = Element::new(ElementType::Div, None)
         .flex()
-        .flex_direction(FlexDirection::Row)
+        .flex_direction(FlexDirection::Column)
         .gap(8)
-        .align_center()
         .width_full()
-        .child(button("打开智学网登录", "#0F766E").on(Event::Click, EVT_OPEN_LOGIN_PAGE))
-        .child(button("退出登录", "#7F1D1D").on(Event::Click, EVT_LOGOUT))
-        .child(button("刷新设备并重新注册", "#334155").on(Event::Click, EVT_REFRESH))
-        .child(button("在手环上打开应用", "#334155").on(Event::Click, EVT_LAUNCH_APP));
+        .child(
+            Element::new(ElementType::Div, None)
+                .flex()
+                .flex_direction(FlexDirection::Row)
+                .gap(8)
+                .align_center()
+                .width_full()
+                .child(
+                    button("打开智学网登录", "#0B8F83", "#FFFFFF")
+                        .on(Event::Click, EVT_OPEN_LOGIN_PAGE),
+                )
+                .child(
+                    button("在手环上打开应用", "#E2F8F4", "#0B7F73")
+                        .on(Event::Click, EVT_LAUNCH_APP),
+                ),
+        )
+        .child(
+            Element::new(ElementType::Div, None)
+                .flex()
+                .flex_direction(FlexDirection::Row)
+                .gap(8)
+                .align_center()
+                .width_full()
+                .child(
+                    button("刷新设备并重新注册", "#E2F8F4", "#0B7F73")
+                        .on(Event::Click, EVT_REFRESH),
+                )
+                .child(button("退出登录", "#FCE9E9", "#B23A3A").on(Event::Click, EVT_LOGOUT)),
+        );
 
     let mut root = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Column)
         .width_full()
         .min_height(260)
-        .padding(14)
+        .padding(16)
         .gap(10)
-        .bg("#0B1120")
-        .text_color("#F8FAFC")
+        .bg("#F0FAF8")
+        .text_color("#12363C")
         .child(header)
         .child(status_card)
-        .child(label("导入智学网 Cookie", "#FFFFFF", 15))
-        .child(label(tip_text, "#94A3B8", 12))
+        .child(label("导入智学网 Cookie", "#0B5B55", 15))
+        .child(label(tip_text, "#3F666C", 12))
         .child(input_row)
         .child(actions);
 
@@ -276,9 +302,9 @@ fn render(element_id: &str) {
         root = root.child(
             Element::new(ElementType::Div, Some(&text))
                 .padding(10)
-                .radius(6)
-                .bg(if ok { "#0C2E20" } else { "#3B1522" })
-                .text_color(if ok { "#86EFAC" } else { "#FDA4AF" })
+                .radius(10)
+                .bg(if ok { "#DDF6EA" } else { "#FCE9E9" })
+                .text_color(if ok { "#0B8A58" } else { "#B23A3A" })
                 .width_full()
                 .size(12),
         );
@@ -705,7 +731,9 @@ fn ensure_xtoken(session: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
-/// 学生基本信息：/container/container/student/account/
+/// 学生基本信息：
+/// - 学生账号：/container/container/student/account/
+/// - 家长账号/新版接口兜底：/zhixuebao/base/common/getUserInfo（返回绑定学生 secUserName）
 fn fetch_student(session: &Session) -> Result<Value, String> {
     let r = zhixue_get("/container/container/student/account/", session, false)?;
     let v = parse_json(&r.body)?;
@@ -720,7 +748,42 @@ fn fetch_student(session: &Session) -> Result<Value, String> {
         .trim()
         .to_string();
     if name.is_empty() {
-        return Err("Cookie 无效或已过期：智学网没有返回学生信息".into());
+        // 家长端账号或接口变更：/container/.../account/ 只返回积分字段，改从 getUserInfo 取绑定学生姓名
+        let r2 = zhixue_get("/zhixuebao/base/common/getUserInfo", session, true)?;
+        let v2 = parse_json(&r2.body)?;
+        if error_code(&v2) != 0 {
+            return Err(zhixue_error_message(&v2, "读取智学网账号信息失败"));
+        }
+        let info = v2.get("result").cloned().unwrap_or(Value::Null);
+        let fallback_name = info
+            .get("secUserName")
+            .or_else(|| info.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if fallback_name.is_empty() {
+            return Err("Cookie 无效或已过期：智学网没有返回学生信息".into());
+        }
+        let role = info.get("userType").and_then(Value::as_str).unwrap_or("");
+        let (school, clazz) = if role.eq_ignore_ascii_case("PARENT") {
+            ("智学网".to_string(), "家长账号".to_string())
+        } else {
+            (String::new(), String::new())
+        };
+        let code = info
+            .get("curChildId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Ok(json!({
+            "name": fallback_name,
+            "school": school,
+            "clazz": clazz,
+            "grade": "",
+            "code": code,
+            "loginName": "",
+        }));
     }
     let school = st
         .pointer("/clazz/division/school/name")
@@ -766,8 +829,8 @@ fn api_login(payload: &Value) -> Result<Value, String> {
         xtoken_ms: 0,
         student: Value::Null,
     };
-    let student = fetch_student(&session)?;
     ensure_xtoken(&mut session)?;
+    let student = fetch_student(&session)?;
     session.student = student.clone();
     let name = student.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     with_state(|s| {

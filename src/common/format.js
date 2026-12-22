@@ -9,7 +9,8 @@
 export function shortExamName(name) {
   let text = String(name || '').trim();
   text = text.replace(/^\d{4}\s*[-–—~至]\s*\d{4}\s*学年/, '');
-  if (text.length > 12) text = text.slice(text.length - 12);
+  text = text.replace(/^第[一二三四]学期/, '');
+  if (text.length > 18) text = '…' + text.slice(text.length - 17);
   return text || String(name || '');
 }
 

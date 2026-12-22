@@ -1,11 +1,13 @@
 {
   "name": "wrist-zhixue",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
-  "description": "腕上智学网 — 面向小米手环 11（Xiaomi Vela，212×520）的智学网学情报告快应用",
+  "description": "腕上智学网 — 面向小米手环 10 / 11（Xiaomi Vela，212×520）的智学网学情报告快应用",
   "scripts": {
     "build": "node scripts/build-rpk.cjs --mode build",
-    "release": "node scripts/build-rpk.cjs --mode release"
+    "release": "node scripts/build-rpk.cjs --mode release",
+    "build:band10": "node scripts/build-rpk.cjs --mode build --target band10",
+    "release:band10": "node scripts/build-rpk.cjs --mode release --target band10"
   },
   "devDependencies": {
     "aiot-toolkit": "^2.0.5"

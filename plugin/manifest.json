@@ -9,6 +9,7 @@
   "wasi_version": 2,
   "api_level": 3,
   "permissions": [
+    "clipboard.read",
     "device",
     "interconnect",
     "network",
