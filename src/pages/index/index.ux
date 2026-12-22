@@ -34,7 +34,7 @@
           <text class="sec-count" show="{{loggedIn && exams.length > 0}}">{{exams.length}} 场考试</text>
         </div>
 
-        <div if="{{loading}}" class="hint-box">
+        <div if="{{loading && exams.length === 0}}" class="hint-box">
           <text class="hint-text">正在加载考试列表…</text>
         </div>
         <div elif="{{errorText}}" class="hint-box" @click="retry">
@@ -48,8 +48,8 @@
           </div>
         </div>
         <div elif="{{exams.length === 0}}" class="hint-box">
-          <text class="hint-text">暂无考试报告</text>
-          <text class="hint-action" @click="retry">刷新</text>
+          <text class="hint-text">{{syncing ? '正在同步全部成绩，请稍候…' : (needSyncHint ? '还没同步成绩：到学生账户页点「同步全部成绩」' : '暂无考试报告')}}</text>
+          <text if="{{!syncing}}" class="hint-action" @click="onEmptyAction">{{needSyncHint ? '去同步 ›' : '刷新'}}</text>
         </div>
 
         <div
@@ -69,7 +69,7 @@
         </div>
 
         <div class="foot" show="{{loggedIn}}">
-          <text class="foot-txt">{{demoMode ? '演示数据 · 非真实成绩' : (pluginOnline ? '在线 · 数据来自智学网' : '离线（未连接插件）')}}</text>
+          <text class="foot-txt">{{footText}}</text>
         </div>
       </div>
     </scroll>
@@ -78,6 +78,7 @@
 
 <script>
 import router from '@system.router';
+import { formatSyncedAt } from '../../common/zhixueService.js';
 
 export default {
   private: {
@@ -89,6 +90,12 @@ export default {
     errorText: '',
     demoMode: false,
     pluginOnline: false,
+    syncing: false,
+    syncDone: 0,
+    syncTotal: 0,
+    syncedAt: 0,
+    footText: '',
+    needSyncHint: false,
   },
   async onInit() {
     this.service = this.$app.$def.getService();
@@ -106,13 +113,29 @@ export default {
     this.refreshOnline();
   },
   async refreshOnline() {
+    let res = null;
     try {
-      await this.service.refreshFromPlugin();
+      res = await this.service.refreshFromPlugin();
     } catch (e) {
       // 插件离线 / 超时：沿用本地缓存状态
     }
     this.syncState();
     this.loadExams();
+    if (res && res.online && res.loggedIn && this.service.needsSync()) {
+      this.autoSync();
+    }
+  },
+  async autoSync() {
+    if (this._autoSyncing) return;
+    this._autoSyncing = true;
+    try {
+      await this.service.syncAll();
+      this.syncState();
+      this.loadExams();
+    } catch (e) {
+      // 自动同步失败时保留旧缓存，学生账户页可手动重试
+    }
+    this._autoSyncing = false;
   },
   onDestroy() {
     if (this._unsub) this._unsub();
@@ -125,6 +148,25 @@ export default {
     this.avatarText = name ? name.slice(0, 1) : '学';
     this.demoMode = s.mode === 'demo';
     this.pluginOnline = Boolean(s.pluginOnline);
+    this.syncing = Boolean(s.syncing);
+    this.syncDone = s.syncDone || 0;
+    this.syncTotal = s.syncTotal || 0;
+    this.syncedAt = s.syncedAt || 0;
+    const timeText = formatSyncedAt(s.syncedAt);
+    if (s.mode === 'demo') {
+      this.footText = '演示数据 · 非真实成绩';
+    } else if (s.mode === 'online') {
+      if (s.syncing) {
+        this.footText = '正在同步成绩 ' + (s.syncDone || 0) + '/' + (s.syncTotal || 0) + '…';
+      } else if (s.pluginOnline) {
+        this.footText = timeText ? '在线 · 已同步 ' + timeText : '在线 · 数据来自智学网';
+      } else {
+        this.footText = timeText ? '离线 · 更新于 ' + timeText : '离线 · 尚无缓存';
+      }
+    } else {
+      this.footText = '';
+    }
+    this.needSyncHint = s.mode === 'online' && !s.syncing && !s.syncedAt && this.exams.length === 0;
   },
   async loadExams(force) {
     this.syncState();
@@ -134,7 +176,7 @@ export default {
       this.errorText = '';
       return;
     }
-    this.loading = true;
+    if (this.exams.length === 0) this.loading = true;
     this.errorText = '';
     try {
       const list = await this.service.getExams(force === true);
@@ -144,12 +186,23 @@ export default {
       this.errorText = (e && e.message) || '加载失败，点击重试';
     }
     this.loading = false;
+    this.syncState();
   },
   retry() {
     this.loadExams(true);
   },
   openLogin() {
     router.push({ uri: 'pages/login' });
+  },
+  goLogin() {
+    router.push({ uri: 'pages/login' });
+  },
+  onEmptyAction() {
+    if (this.needSyncHint) {
+      this.goLogin();
+    } else {
+      this.retry();
+    }
   },
   openReport(item) {
     router.push({ uri: 'pages/report', params: { examId: item.id } });

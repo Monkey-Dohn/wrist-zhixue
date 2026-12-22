@@ -38,16 +38,27 @@
             </div>
           </div>
 
+          <!-- 离线趋势：与上一场（更早一场）考试比较，数据来自本地缓存 -->
+          <div if="{{hasTrend}}" class="trend-card">
+            <text class="trend-title">较上次 · {{trendTitle}}</text>
+            <div class="trend-row" show="{{trendTotalText || trendRankText}}">
+              <text if="{{trendTotalText}}" class="trend-pill {{trendTotalCls}}">{{trendTotalText}}</text>
+              <text if="{{trendRankText}}" class="trend-pill {{trendRankCls}}">{{trendRankText}}</text>
+            </div>
+            <text if="{{trendSubjText}}" class="trend-sub">{{trendSubjText}}</text>
+          </div>
+
           <text class="sec-label">各科成绩</text>
           <div class="subj-card" for="{{sub in report.subjects}}" tid="name">
             <div class="subj-dot" style="{{ { backgroundColor: sub.color } }}"></div>
             <text class="subj-name">{{sub.name}}</text>
             <text class="subj-score">{{sub.score}}</text>
             <text class="subj-full">/ {{sub.standardScore}}</text>
+            <text if="{{sub.deltaText}}" class="subj-delta {{sub.deltaCls}}">{{sub.deltaText}}</text>
           </div>
 
-          <div class="demo-note" show="{{demoMode}}">
-            <text class="demo-note-txt">演示数据 · 非真实成绩</text>
+          <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
+            <text class="demo-note-txt {{noteOk ? 'note-txt-ok' : ''}}">{{noteText}}</text>
           </div>
         </div>
       </div>
@@ -57,6 +68,7 @@
 
 <script>
 import router from '@system.router';
+import { shortExamName, formatSyncedAt } from '../../common/zhixueService.js';
 
 export default {
   // Vela 快应用：router.push 传来的 params 会写入同名 protected 属性（统一转成 String）
@@ -71,25 +83,162 @@ export default {
     scoreText: '--',
     fullText: '',
     hasRank: false,
+    hasTrend: false,
+    trendTitle: '',
+    trendTotalText: '',
+    trendTotalCls: 'trend-flat',
+    trendRankText: '',
+    trendRankCls: 'trend-flat',
+    trendSubjText: '',
+    noteText: '',
+    noteOk: false,
   },
   onInit() {
     this.service = this.$app.$def.getService();
+    this._unsub = this.service.subscribe(() => {
+      this.updateNote();
+    });
     this.load();
   },
+  onDestroy() {
+    if (this._unsub) this._unsub();
+  },
   async load() {
-    this.loading = true;
     this.errorText = '';
+    const st = this.service.getState();
+    if (st.mode === 'online') {
+      // 离线优先：有缓存先用缓存秒开，再在后台向插件要最新数据
+      const cached = this.service.getCachedReport(this.examId);
+      if (cached) {
+        this.applyReport(cached);
+        this.loading = false;
+        this.refreshInBackground();
+        return;
+      }
+    }
+    this.loading = true;
     try {
       const r = await this.service.getReport(this.examId);
-      this.report = r;
-      this.scoreText = r.totalScore === null ? '--' : String(r.totalScore);
-      this.fullText = r.standardScore === null ? '' : String(r.standardScore);
-      this.hasRank = r.classRank > 0 || r.gradeRank > 0;
-      this.demoMode = this.service.getState().mode === 'demo';
+      this.applyReport(r);
     } catch (e) {
       this.errorText = (e && e.message) || '加载失败，点击重试';
     }
     this.loading = false;
+  },
+  async refreshInBackground() {
+    try {
+      const r = await this.service.getReport(this.examId, true);
+      if (r) {
+        this._fresh = true;
+        this.applyReport(r);
+      }
+    } catch (e) {
+      // 离线或拉取失败：继续显示缓存
+      this._fresh = false;
+      this._failed = true;
+      this.updateNote();
+    }
+  },
+  applyReport(r) {
+    this.updateTrend();
+    const deltas = this._deltas || {};
+    const subjects = (r.subjects || []).map((s) => {
+      const d = typeof deltas[s.name] === 'number' ? deltas[s.name] : null;
+      return Object.assign({}, s, {
+        deltaText: d === null ? '' : d > 0 ? '↑' + d : d < 0 ? '↓' + -d : '持平',
+        deltaCls: d === null ? '' : d > 0 ? 'delta-up' : d < 0 ? 'delta-down' : 'delta-flat',
+      });
+    });
+    this.report = Object.assign({}, r, { subjects });
+    this.scoreText = r.totalScore === null ? '--' : String(r.totalScore);
+    this.fullText = r.standardScore === null ? '' : String(r.standardScore);
+    this.hasRank = r.classRank > 0 || r.gradeRank > 0;
+    this.demoMode = this.service.getState().mode === 'demo';
+    this.updateNote();
+  },
+  updateTrend() {
+    const t = this.service.getTrend(this.examId);
+    this._deltas = t && t.subjectDeltas ? t.subjectDeltas : null;
+    if (!t) {
+      this.hasTrend = false;
+      return;
+    }
+    const hasAny = t.totalDelta !== null || t.rankDelta !== null || t.subCount > 0;
+    if (!hasAny) {
+      this.hasTrend = false;
+      return;
+    }
+    this.hasTrend = true;
+    let name = shortExamName(t.prevName);
+    name = name.replace(/^第[一二]学期/, '');
+    if (name.length > 9) name = name.slice(0, 9) + '…';
+    this.trendTitle = name;
+
+    const d = t.totalDelta;
+    if (d === null) {
+      this.trendTotalText = '';
+      this.trendTotalCls = 'trend-flat';
+    } else if (d > 0) {
+      this.trendTotalText = '总分 +' + d;
+      this.trendTotalCls = 'trend-up';
+    } else if (d < 0) {
+      this.trendTotalText = '总分 ' + d;
+      this.trendTotalCls = 'trend-down';
+    } else {
+      this.trendTotalText = '总分 持平';
+      this.trendTotalCls = 'trend-flat';
+    }
+
+    const r = t.rankDelta;
+    if (r === null) {
+      this.trendRankText = '';
+      this.trendRankCls = 'trend-flat';
+    } else if (r > 0) {
+      this.trendRankText = '班级 ↑' + r;
+      this.trendRankCls = 'trend-up';
+    } else if (r < 0) {
+      this.trendRankText = '班级 ↓' + -r;
+      this.trendRankCls = 'trend-down';
+    } else {
+      this.trendRankText = '班级 持平';
+      this.trendRankCls = 'trend-flat';
+    }
+
+    if (!t.subCount) {
+      this.trendSubjText = '';
+    } else if (t.bestSub && t.worstSub && t.bestSub.delta === 0 && t.worstSub.delta === 0) {
+      this.trendSubjText = '各科与上次持平';
+    } else {
+      const parts = [];
+      if (t.bestSub && t.bestSub.delta > 0) {
+        parts.push('进步最大 ' + t.bestSub.name + ' +' + t.bestSub.delta);
+      }
+      if (t.worstSub && t.worstSub.delta < 0) {
+        parts.push('退步最多 ' + t.worstSub.name + ' ' + t.worstSub.delta);
+      }
+      this.trendSubjText = parts.join(' · ');
+    }
+  },
+  updateNote() {
+    const s = this.service.getState();
+    if (s.mode === 'demo') {
+      this.noteText = '演示数据 · 非真实成绩';
+      this.noteOk = false;
+      return;
+    }
+    if (s.mode !== 'online') {
+      this.noteText = '';
+      this.noteOk = false;
+      return;
+    }
+    if (this._fresh || (s.pluginOnline && !this._failed)) {
+      this.noteText = '在线 · 来自智学网';
+      this.noteOk = true;
+    } else {
+      const timeText = formatSyncedAt(s.syncedAt);
+      this.noteText = timeText ? '离线 · 更新于 ' + timeText : '离线 · 缓存';
+      this.noteOk = false;
+    }
   },
   goBack() {
     router.back();
@@ -139,7 +288,7 @@ export default {
   background-color: #121a2b;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .total-label {
   font-size: 13px;
@@ -188,6 +337,59 @@ export default {
   font-weight: bold;
 }
 
+/* —— 较上次（离线趋势） —— */
+.trend-card {
+  flex-shrink: 0;
+  width: 196px;
+  padding: 9px 12px 9px 12px;
+  border-radius: 18px;
+  background-color: #101c33;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+.trend-title {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #8fb0e0;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.trend-row {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 5px;
+}
+.trend-pill {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  padding: 3px 9px;
+  border-radius: 11px;
+  margin-right: 6px;
+  font-weight: bold;
+}
+.trend-up {
+  color: #6ee7a8;
+  background-color: #123322;
+}
+.trend-down {
+  color: #ff9c9c;
+  background-color: #3a1a1f;
+}
+.trend-flat {
+  color: #9db2d3;
+  background-color: #1c2c4e;
+}
+.trend-sub {
+  font-size: 11px;
+  line-height: 16px;
+  color: #9db2d3;
+  margin-top: 6px;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+
 .sec-label {
   flex-shrink: 0;
   width: 196px;
@@ -217,14 +419,17 @@ export default {
   margin-right: 8px;
 }
 .subj-name {
-  width: 92px;
+  width: 54px;
   font-size: 16px;
   line-height: 22px;
   height: 22px;
   font-weight: bold;
   color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
 }
 .subj-score {
+  flex-shrink: 0;
   font-size: 18px;
   line-height: 24px;
   height: 24px;
@@ -232,11 +437,34 @@ export default {
   color: #ffffff;
 }
 .subj-full {
+  flex-shrink: 0;
   font-size: 12px;
   line-height: 17px;
   height: 17px;
   color: #7f93b3;
   margin-left: 3px;
+}
+.subj-delta {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  padding: 2px 5px;
+  border-radius: 8px;
+  margin-left: 4px;
+  font-weight: bold;
+}
+.delta-up {
+  color: #6ee7a8;
+  background-color: #123322;
+}
+.delta-down {
+  color: #ff9c9c;
+  background-color: #3a1a1f;
+}
+.delta-flat {
+  color: #9db2d3;
+  background-color: #1c2c4e;
 }
 .demo-note {
   flex-shrink: 0;
@@ -250,5 +478,11 @@ export default {
   line-height: 17px;
   height: 17px;
   color: #fbbf24;
+}
+.note-ok {
+  background-color: #123322;
+}
+.note-txt-ok {
+  color: #6ee7a8;
 }
 </style>

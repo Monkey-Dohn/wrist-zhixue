@@ -46,7 +46,16 @@
       </div>
 
       <div class="primary-btn {{refreshing ? 'primary-btn-off' : ''}}" @click="onRefreshClick">
-        <text class="primary-btn-text {{refreshing ? 'primary-btn-text-off' : ''}}">{{refreshing ? '正在查询…' : '刷新登录状态'}}</text>
+        <text class="primary-btn-text {{refreshing ? 'primary-btn-text-off' : ''}}">{{refreshing ? (syncing ? '正在同步…' : '正在查询…') : '刷新登录状态'}}</text>
+      </div>
+
+      <!-- 离线优先：一次同步全部考试报告，之后离开手机也能看 -->
+      <div if="{{mode === 'online'}}" class="sync-row {{syncing ? 'sync-row-off' : ''}}" @click="onSyncClick">
+        <div class="sync-mid">
+          <text class="sync-title">{{syncTitle}}</text>
+          <text class="sync-sub">{{syncSub}}</text>
+        </div>
+        <text class="sync-arrow">›</text>
       </div>
 
       <text if="{{tip}}" class="tip">{{tip}}</text>
@@ -64,6 +73,7 @@
 <script>
 import router from '@system.router';
 import prompt from '@system.prompt';
+import { formatSyncedAt } from '../../common/zhixueService.js';
 
 export default {
   private: {
@@ -75,6 +85,11 @@ export default {
     pluginText: '',
     refreshing: false,
     tip: '',
+    syncing: false,
+    syncDone: 0,
+    syncTotal: 0,
+    syncTitle: '同步全部成绩',
+    syncSub: '',
   },
   onInit() {
     this.service = this.$app.$def.getService();
@@ -100,10 +115,25 @@ export default {
     this.pluginOnline = Boolean(s.pluginOnline);
     if (this.pluginOnline) {
       this.pluginText = this.mode === 'online'
-        ? '● 已连接 AstroBox 插件 · 数据来自智学网'
-        : '● 已连接 AstroBox 插件（还没导入 Cookie）';
+        ? '● 已连接插件 · 数据来自智学网'
+        : '● 已连接插件（还没导入 Cookie）';
     } else {
-      this.pluginText = '○ 未接入 AstroBox 插件：需通过 AstroBox 连接手环后在线读取';
+      this.pluginText = '○ 未连接 AstroBox 插件 · 可离线看缓存';
+    }
+    this.syncing = Boolean(s.syncing);
+    this.syncDone = s.syncDone || 0;
+    this.syncTotal = s.syncTotal || 0;
+    if (s.syncing) {
+      this.syncTitle = '正在同步 ' + this.syncDone + '/' + this.syncTotal + '…';
+      this.syncSub = '拉取每场考试报告并保存到手表';
+    } else {
+      this.syncTitle = '同步全部成绩';
+      const t = formatSyncedAt(s.syncedAt);
+      if (t) {
+        this.syncSub = '上次同步 ' + t + ' · 已缓存 ' + (s.cachedExamCount || 0) + ' 场';
+      } else {
+        this.syncSub = '同步后，离开手机也能查看全部成绩';
+      }
     }
   },
   goBack() {
@@ -112,6 +142,9 @@ export default {
   // Vela 会把事件对象作为第一个参数传进来，不能直接绑 refresh（否则 silent 为真）
   onRefreshClick() {
     this.refresh(false);
+  },
+  onSyncClick() {
+    this.doSync(false);
   },
   async refresh(silent) {
     if (this.refreshing) return;
@@ -124,7 +157,15 @@ export default {
       this.syncState();
       if (res.online && res.loggedIn) {
         if (!silent) {
-          prompt.showToast({ message: '已登录：' + ((res.student && res.student.name) || '学生') });
+          const ok = await this.doSync(true);
+          if (ok) {
+            const st = this.service.getState();
+            prompt.showToast({
+              message: '已登录：' + ((res.student && res.student.name) || '学生') + '，已同步 ' + (st.cachedExamCount || 0) + ' 场',
+            });
+          } else {
+            prompt.showToast({ message: '已登录，成绩同步还没完成' });
+          }
           router.back();
         }
       } else if (!silent) {
@@ -138,6 +179,32 @@ export default {
       if (!silent) this.tip = (e && e.message) || '查询失败，请稍后重试';
     }
     this.refreshing = false;
+  },
+  async doSync(fromRefresh) {
+    if (this.syncing) return false;
+    if (this.mode !== 'online') {
+      this.tip = '请先登录学生账户再同步';
+      return false;
+    }
+    this.tip = '';
+    try {
+      const res = await this.service.syncAll();
+      this.syncState();
+      if (res.total === 0) {
+        if (!fromRefresh) prompt.showToast({ message: '账号下暂无考试' });
+        return true;
+      }
+      if (res.failed > 0) {
+        this.tip = '已同步 ' + res.ok + '/' + res.total + ' 场，其余失败，可稍后再试';
+        return false;
+      }
+      if (!fromRefresh) prompt.showToast({ message: '已同步 ' + res.ok + ' 场成绩' });
+      return true;
+    } catch (e) {
+      this.tip = (e && e.message) || '同步失败，请确认手环已连接 AstroBox';
+      this.syncState();
+      return false;
+    }
   },
   async useDemo() {
     await this.service.loginDemo();
@@ -158,11 +225,11 @@ export default {
 .acct-card {
   flex-shrink: 0;
   width: 196px;
-  padding: 8px 12px 8px 12px;
+  padding: 7px 12px 7px 12px;
   border-radius: 20px;
   background-color: #14213d;
   flex-direction: column;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 .acct-label {
   font-size: 11px;
@@ -220,11 +287,11 @@ export default {
 .guide-card {
   flex-shrink: 0;
   width: 196px;
-  padding: 8px 12px 8px 12px;
+  padding: 7px 12px 7px 12px;
   border-radius: 18px;
   background-color: #121a2b;
   flex-direction: column;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 .guide-title {
   font-size: 13px;
@@ -232,7 +299,7 @@ export default {
   height: 18px;
   font-weight: bold;
   color: #ffffff;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 .guide-line {
   font-size: 11px;
@@ -241,6 +308,49 @@ export default {
   lines: 2;
   text-overflow: ellipsis;
   margin-bottom: 2px;
+}
+
+.sync-row {
+  flex-shrink: 0;
+  width: 196px;
+  margin-top: 6px;
+  padding: 7px 12px 7px 12px;
+  border-radius: 18px;
+  background-color: #17325f;
+  flex-direction: row;
+  align-items: center;
+}
+.sync-row-off {
+  background-color: #1b2a4a;
+}
+.sync-mid {
+  flex: 1;
+  flex-direction: column;
+}
+.sync-title {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.sync-sub {
+  font-size: 10px;
+  line-height: 14px;
+  height: 14px;
+  color: #8fa3bf;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.sync-arrow {
+  font-size: 20px;
+  line-height: 24px;
+  height: 24px;
+  color: #6ea8ff;
+  margin-left: 6px;
 }
 
 .tip {
@@ -260,7 +370,7 @@ export default {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  margin-top: 8px;
+  margin-top: 7px;
 }
 .extra-link {
   font-size: 13px;
@@ -276,10 +386,11 @@ export default {
   width: 196px;
   font-size: 10px;
   line-height: 14px;
+  height: 14px;
   color: #4f6285;
   text-align: center;
-  margin-top: 6px;
-  lines: 2;
+  margin-top: 5px;
+  lines: 1;
   text-overflow: ellipsis;
 }
 </style>
