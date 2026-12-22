@@ -68,7 +68,7 @@
 
 <script>
 import router from '@system.router';
-import { shortExamName, formatSyncedAt } from '../../common/zhixueService.js';
+import { shortExamName, formatSyncedAt } from '../../common/format.js';
 
 export default {
   // Vela 快应用：router.push 传来的 params 会写入同名 protected 属性（统一转成 String）

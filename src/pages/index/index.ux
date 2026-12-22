@@ -78,7 +78,7 @@
 
 <script>
 import router from '@system.router';
-import { formatSyncedAt } from '../../common/zhixueService.js';
+import { formatSyncedAt } from '../../common/format.js';
 
 export default {
   private: {

@@ -120,26 +120,6 @@ function decorateReport(report) {
   };
 }
 
-/** 考试名缩写：去掉学年前缀，过长时取结尾 */
-export function shortExamName(name) {
-  let text = String(name || '').trim();
-  text = text.replace(/^\d{4}\s*[-–—~至]\s*\d{4}\s*学年/, '');
-  if (text.length > 12) text = text.slice(text.length - 12);
-  return text || String(name || '');
-}
-
-/** 把毫秒时间戳格式化成「12-20 18:30」 */
-export function formatSyncedAt(ms) {
-  if (!ms) return '';
-  try {
-    const d = new Date(ms);
-    const pad = (n) => (n < 10 ? '0' + n : '' + n);
-    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-  } catch (e) {
-    return '';
-  }
-}
-
 export function createZhixueService() {
   const client = createZhixueClient();
   const listeners = [];
