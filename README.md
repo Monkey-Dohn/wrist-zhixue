@@ -10,6 +10,10 @@
 | --- | --- |
 | ![首页](docs/screenshots/01-home.png) | ![考试报告](docs/screenshots/02-report.png) |
 
+模拟器实拍（v1.1.0 在 Vela 模拟器窗口中的实际运行画面）：
+
+![模拟器实拍](docs/screenshots/03-running-home.png)
+
 > 没有账号也能体验：首页点「先看演示数据」（或学生账户页「用演示数据体验」），
 > 会加载内置的虚构学生与 4 场示例考试，全程本地离线。
 
