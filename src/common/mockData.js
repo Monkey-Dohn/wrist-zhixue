@@ -17,7 +17,7 @@ export const DEMO_EXAMS = [
     name: '2026-2027学年第一学期期中考试',
     date: '2026-11-12',
     status: '已出分',
-    isFinal: true,
+    isFinal: false,
   },
   {
     id: 'demo-2026-m1',
@@ -29,7 +29,7 @@ export const DEMO_EXAMS = [
   {
     id: 'demo-2026-open',
     name: '2026-2027学年第一学期开学考',
-    date: '2026-09-02',
+    date: '2026-09-03',
     status: '已出分',
     isFinal: false,
   },
