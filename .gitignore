@@ -1,8 +1,8 @@
 node_modules/
-dist/
+/dist/
 build/
 *.log
 .DS_Store
 Thumbs.db
 plugin/target/
-plugin/dist/
+plugin/dist/*.abp
