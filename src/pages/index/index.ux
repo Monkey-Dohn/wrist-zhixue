@@ -31,6 +31,18 @@
           </div>
         </div>
 
+        <!-- 快捷入口：AI错题本 / 在线作业 -->
+        <div class="feature-row">
+          <div class="feature-card" @click="openErrorbook">
+            <text class="feature-title">AI错题本</text>
+            <text class="feature-sub">错题归纳</text>
+          </div>
+          <div class="feature-card feature-card-alt" @click="openHomework">
+            <text class="feature-title feature-title-alt">在线作业</text>
+            <text class="feature-sub feature-sub-alt">列表与截止</text>
+          </div>
+        </div>
+
         <!-- 学情报告：只保留智学网的这一部分 -->
         <div class="sec-head">
           <text class="sec-title">学情报告</text>
@@ -193,6 +205,20 @@ export default {
   },
   openLogin() {
     router.push({ uri: 'pages/login' });
+  },
+  openErrorbook() {
+    if (!this.loggedIn) {
+      this.openLogin();
+      return;
+    }
+    router.push({ uri: 'pages/errorbook' });
+  },
+  openHomework() {
+    if (!this.loggedIn) {
+      this.openLogin();
+      return;
+    }
+    router.push({ uri: 'pages/homework' });
   },
   goLogin() {
     router.push({ uri: 'pages/login' });
@@ -369,6 +395,58 @@ export default {
   height: 20px;
   color: #6E858A;
   margin-top: 2px;
+}
+
+/* —— 快捷入口 —— */
+.feature-row {
+  flex-shrink: 0;
+  width: 196px;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.feature-card {
+  flex-shrink: 0;
+  width: 94px;
+  height: 58px;
+  padding: 9px 8px;
+  border-radius: 18px;
+  background-color: #F0FBF8;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #CBE9E4;
+  flex-direction: column;
+  justify-content: center;
+  margin-right: 8px;
+}
+.feature-card-alt {
+  background-color: #F0F6FF;
+  border-color: #D3E4FA;
+  margin-right: 0;
+}
+.feature-title {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  font-weight: bold;
+  color: #0B5B55;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.feature-title-alt {
+  color: #23578F;
+}
+.feature-sub {
+  font-size: 10px;
+  line-height: 14px;
+  height: 14px;
+  color: #5E8882;
+  margin-top: 2px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.feature-sub-alt {
+  color: #5A7595;
 }
 
 /* —— 学情报告 —— */

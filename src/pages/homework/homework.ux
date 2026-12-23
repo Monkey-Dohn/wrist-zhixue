@@ -1,0 +1,370 @@
+<template>
+  <stack class="root">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
+        <div class="topbar">
+          <div class="back-btn" @click="goBack">
+            <text class="back-glyph">‹</text>
+          </div>
+          <text class="top-title">在线作业</text>
+        </div>
+
+        <div class="tabs">
+          <div class="tab {{tab === 'pending' ? 'tab-on' : ''}}" @click="switchTab('pending')">
+            <text class="tab-txt {{tab === 'pending' ? 'tab-txt-on' : ''}}">未完成 {{pendingCount}}</text>
+          </div>
+          <div class="tab {{tab === 'completed' ? 'tab-on' : ''}}" @click="switchTab('completed')">
+            <text class="tab-txt {{tab === 'completed' ? 'tab-txt-on' : ''}}">已完成 {{completedCount}}</text>
+          </div>
+        </div>
+
+        <div class="hw-bar">
+          <text class="hw-updated">{{updateText}}</text>
+          <text class="hw-refresh" @click="refresh">刷新</text>
+        </div>
+
+        <div if="{{loading}}" class="hint-box">
+          <text class="hint-text">正在加载在线作业…</text>
+        </div>
+        <div elif="{{errorText && !hasData}}" class="hint-box" @click="refresh">
+          <text class="hint-text err-text">{{errorText}}</text>
+          <text class="hint-action">点击重试</text>
+        </div>
+        <div elif="{{visibleList.length === 0}}" class="hint-box">
+          <text class="hint-text">{{tab === 'pending' ? '暂无未完成作业' : '暂无已完成作业'}}</text>
+        </div>
+        <div else class="hw-list">
+          <div for="{{item in visibleList}}" tid="key" class="hw-card">
+            <div class="hw-head">
+              <text class="hw-title">{{item.title}}</text>
+              <text if="{{!item.completed && item.isExpired}}" class="hw-badge hw-badge-late">已截止</text>
+              <text elif="{{item.completed}}" class="hw-badge hw-badge-done">已完成</text>
+              <text elif="{{item.allowMakeup}}" class="hw-badge hw-badge-ok">可补做</text>
+            </div>
+            <text class="hw-meta">{{item.meta}}</text>
+            <text class="hw-deadline {{item.isExpired && !item.completed ? 'hw-deadline-late' : ''}}">{{item.deadlineText}}</text>
+          </div>
+        </div>
+
+        <text class="hw-tip">列表只读，作答请到智学网 App</text>
+        <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
+          <text class="demo-note-txt {{noteOk ? 'note-txt-ok' : ''}}">{{noteText}}</text>
+        </div>
+      </div>
+    </scroll>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+import { formatSyncedAt } from '../../common/format.js';
+
+export default {
+  private: {
+    tab: 'pending',
+    pending: [],
+    completed: [],
+    visibleList: [],
+    pendingCount: 0,
+    completedCount: 0,
+    loading: true,
+    errorText: '',
+    hasData: false,
+    updateText: '',
+    noteText: '',
+    noteOk: false,
+  },
+  async onInit() {
+    this.service = this.$app.$def.getService();
+    await this.load(false);
+  },
+  async load(force) {
+    this.errorText = '';
+    const st = this.service.getState();
+    if (st.mode === 'guest') {
+      this.errorText = '请先登录学生账户';
+      this.loading = false;
+      return;
+    }
+    const cached = st.mode === 'online' ? this.service.getCachedHomeworks() : null;
+    if (cached && force !== true) {
+      this.apply(cached);
+      this.loading = false;
+      this.refreshInBackground();
+      return;
+    }
+    if (!this.hasData) this.loading = true;
+    try {
+      const data = await this.service.getHomeworks(true);
+      this._fresh = true;
+      this._failed = false;
+      this.apply(data);
+      this.errorText = '';
+    } catch (e) {
+      if (this.hasData) {
+        this._failed = true;
+      } else {
+        this.errorText = (e && e.message) || '加载失败，点击重试';
+      }
+    }
+    this.loading = false;
+    this.updateNote();
+  },
+  async refreshInBackground() {
+    try {
+      const data = await this.service.getHomeworks(true);
+      if (data) {
+        this._fresh = true;
+        this._failed = false;
+        this.apply(data);
+      }
+    } catch (e) {
+      this._failed = true;
+      this.updateNote();
+    }
+  },
+  refresh() {
+    if (this.hasData) {
+      this.refreshInBackground();
+    } else {
+      this.hasData = false;
+      this.load(true);
+    }
+  },
+  decorate(item, idx, completed) {
+    const now = Date.now();
+    const metaParts = [];
+    if (item.subject) metaParts.push(item.subject);
+    if (item.typeName) metaParts.push(item.typeName);
+    const endTime = item.endTime || 0;
+    const deadline = endTime ? formatSyncedAt(endTime) : '';
+    return {
+      key: item.id || 'hw-' + (completed ? 'c' : 'p') + '-' + idx,
+      title: item.title || '未命名作业',
+      meta: metaParts.join(' · ') || '作业',
+      deadlineText: deadline ? '截止 ' + deadline : '未设置截止时间',
+      isExpired: Boolean(endTime && endTime < now),
+      allowMakeup: Boolean(item.allowMakeup),
+      completed: Boolean(completed || item.completed),
+    };
+  },
+  apply(data) {
+    const src = data || {};
+    const pendingRaw = Array.isArray(src.pending) ? src.pending : [];
+    const completedRaw = Array.isArray(src.completed) ? src.completed : [];
+    this.pending = pendingRaw.map((item, idx) => this.decorate(item, idx, false));
+    this.completed = completedRaw.map((item, idx) => this.decorate(item, idx, true));
+    this.pendingCount = this.pending.length;
+    this.completedCount = this.completed.length;
+    this.hasData = true;
+    this.updateVisible();
+    const fs = formatSyncedAt(src.fetchedAt);
+    this.updateText = fs ? '更新于 ' + fs : '已加载作业列表';
+    this.updateNote();
+  },
+  switchTab(next) {
+    this.tab = next === 'completed' ? 'completed' : 'pending';
+    this.updateVisible();
+  },
+  updateVisible() {
+    this.visibleList = this.tab === 'completed' ? this.completed.slice() : this.pending.slice();
+  },
+  updateNote() {
+    const st = this.service.getState();
+    if (st.mode === 'demo') {
+      this.noteText = '演示数据 · 非真实作业';
+      this.noteOk = false;
+      return;
+    }
+    if (st.mode !== 'online') {
+      this.noteText = '';
+      this.noteOk = false;
+      return;
+    }
+    if (this._fresh && !this._failed) {
+      this.noteText = '在线 · 来自智学网';
+      this.noteOk = true;
+    } else {
+      this.noteText = '离线 · 使用已缓存作业';
+      this.noteOk = false;
+    }
+  },
+  goBack() {
+    router.back();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.err-text {
+  color: #B23A3A;
+}
+.hint-action {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #078C7F;
+  font-weight: bold;
+  margin-top: 8px;
+}
+.tabs {
+  width: 196px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 18px;
+  background-color: #DDF3EF;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.tab {
+  flex: 1;
+  height: 30px;
+  border-radius: 15px;
+  align-items: center;
+  justify-content: center;
+}
+.tab-on {
+  background-color: #FFFFFF;
+}
+.tab-txt {
+  font-size: 13px;
+  line-height: 19px;
+  height: 19px;
+  color: #557B77;
+  font-weight: bold;
+}
+.tab-txt-on {
+  color: #0B6F66;
+}
+.hw-bar {
+  width: 196px;
+  height: 22px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 4px;
+  padding-right: 4px;
+  margin-bottom: 5px;
+}
+.hw-updated {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #6E858A;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.hw-refresh {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  color: #078C7F;
+  font-weight: bold;
+  margin-left: 8px;
+}
+.hw-list {
+  width: 196px;
+  flex-direction: column;
+  align-items: center;
+}
+.hw-card {
+  width: 196px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
+  flex-direction: column;
+  margin-bottom: 6px;
+}
+.hw-head {
+  width: 168px;
+  flex-direction: row;
+  align-items: flex-start;
+}
+.hw-title {
+  flex: 1;
+  font-size: 14px;
+  line-height: 19px;
+  font-weight: bold;
+  color: #1B333A;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.hw-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 15px;
+  height: 15px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  margin-left: 4px;
+  font-weight: bold;
+}
+.hw-badge-late {
+  color: #B03A3A;
+  background-color: #FCE9E9;
+}
+.hw-badge-done {
+  color: #55787D;
+  background-color: #E5F2F0;
+}
+.hw-badge-ok {
+  color: #0B8A58;
+  background-color: #DDF6EA;
+}
+.hw-meta {
+  width: 168px;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #5E7B82;
+  margin-top: 4px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.hw-deadline {
+  width: 168px;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #6E858A;
+  margin-top: 2px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.hw-deadline-late {
+  color: #B03A3A;
+}
+.hw-tip {
+  width: 196px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #6E858A;
+  text-align: center;
+  margin-top: 2px;
+  margin-bottom: 4px;
+}
+.demo-note {
+  margin-top: 2px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background-color: #FFF3D1;
+}
+.demo-note-txt {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #986300;
+}
+.note-ok {
+  background-color: #DDF6F1;
+}
+.note-txt-ok {
+  color: #0B7F73;
+}
+</style>

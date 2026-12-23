@@ -1,8 +1,8 @@
 {
   "package": "com.wrist.zhixue",
   "name": "腕上智学网",
-  "versionName": "1.2.3",
-  "versionCode": 7,
+  "versionName": "1.2.6",
+  "versionCode": 10,
   "minPlatformVersion": 1000,
   "icon": "/common/logo.png",
   "deviceTypeList": [
@@ -30,6 +30,18 @@
       },
       "pages/report": {
         "component": "report"
+      },
+      "pages/subject": {
+        "component": "subject"
+      },
+      "pages/checksheet": {
+        "component": "checksheet"
+      },
+      "pages/errorbook": {
+        "component": "errorbook"
+      },
+      "pages/homework": {
+        "component": "homework"
       }
     }
   }

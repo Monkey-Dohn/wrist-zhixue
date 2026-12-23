@@ -33,7 +33,7 @@
         <div else class="acct-body">
           <div class="acct-info">
             <text class="acct-name">未登录</text>
-            <text class="acct-sub">还没有导入智学网登录状态</text>
+            <text class="acct-sub">还没在手机插件登录智学网</text>
           </div>
         </div>
       </div>
@@ -41,8 +41,8 @@
       <!-- 登录引导：真正的登录在手机 AstroBox 插件里完成 -->
       <div class="guide-card">
         <text class="guide-title">怎么登录智学网</text>
-        <text class="guide-line">① 点「打开智学网登录」，在浏览器登录智学网</text>
-        <text class="guide-line">② 回到插件，粘贴 Cookie 并点「导入并登录」</text>
+        <text class="guide-line">① 打开手机 AstroBox 的「腕上智学网助手」插件</text>
+        <text class="guide-line">② 输入账号、密码和图形验证码，点「登录并自动配置」</text>
         <text class="guide-line">③ 回到手环，点下方「刷新登录状态」</text>
       </div>
 
@@ -118,7 +118,7 @@ export default {
     if (this.pluginOnline) {
       this.pluginText = this.mode === 'online'
         ? '● 已连接插件 · 数据来自智学网'
-        : '● 已连接插件（还没导入 Cookie）';
+        : '● 已连接插件（未登录）';
     } else {
       this.pluginText = '○ 未连接 AstroBox 插件 · 可离线看缓存';
     }
@@ -174,7 +174,7 @@ export default {
         if (!res.online) {
           this.tip = '未连接 AstroBox 插件，请确认手环与 AstroBox 已连接';
         } else {
-          this.tip = '插件在线，但还没导入智学网 Cookie：请在手机插件里导入后再刷新';
+          this.tip = '插件在线，但还没登录智学网：请在手机「腕上智学网助手」登录后再刷新';
         }
       }
     } catch (e) {

@@ -1,0 +1,335 @@
+<template>
+  <stack class="root">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
+        <div class="topbar">
+          <div class="back-btn" @click="goBack">
+            <text class="back-glyph">‹</text>
+          </div>
+          <text class="top-title">学科详情</text>
+        </div>
+
+        <div if="{{loading}}" class="hint-box">
+          <text class="hint-text">正在读取学科信息…</text>
+        </div>
+        <div elif="{{errorText}}" class="hint-box" @click="retry">
+          <text class="hint-text err-text">{{errorText}}</text>
+          <text class="hint-action">点击重试</text>
+        </div>
+        <div elif="{{!hasSubject}}" class="hint-box">
+          <text class="hint-text">没有找到这门学科的成绩信息</text>
+        </div>
+        <div else class="subject-body">
+          <div class="hero-card">
+            <div class="hero-row">
+              <div class="hero-dot" style="{{ { backgroundColor: color } }}"></div>
+              <text class="hero-name">{{subject.name}}</text>
+              <text class="hero-score">{{subject.score}}</text>
+              <text class="hero-full">/ {{subject.standardScore}}</text>
+            </div>
+            <text class="hero-exam">{{examName}}</text>
+          </div>
+
+          <div class="entry-card" @click="openChecksheet('score')">
+            <div class="entry-mid">
+              <text class="entry-title">小题分</text>
+              <text class="entry-sub">按题查看得分与各小题得分</text>
+            </div>
+            <text class="entry-arrow">›</text>
+          </div>
+          <div class="entry-card" @click="openChecksheet('sheet')">
+            <div class="entry-mid">
+              <text class="entry-title">答题卡</text>
+              <text class="entry-sub">查看原卷与答题卡图片</text>
+            </div>
+            <text class="entry-arrow">›</text>
+          </div>
+          <div class="entry-card entry-card-err" @click="openErrorbook">
+            <div class="entry-mid">
+              <text class="entry-title entry-title-err">AI 错题本</text>
+              <text class="entry-sub">本科错题、答案与解析</text>
+            </div>
+            <text class="entry-arrow">›</text>
+          </div>
+
+          <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
+            <text class="demo-note-txt {{noteOk ? 'note-txt-ok' : ''}}">{{noteText}}</text>
+          </div>
+        </div>
+      </div>
+    </scroll>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+
+export default {
+  protected: {
+    examId: '',
+    paperId: '',
+    subjectName: '',
+  },
+  private: {
+    loading: true,
+    errorText: '',
+    hasSubject: false,
+    subject: { name: '', score: '--', standardScore: '--', paperId: '' },
+    examName: '',
+    color: '#0B8F83',
+    resolvedPaperId: '',
+    noteText: '',
+    noteOk: false,
+  },
+  async onInit() {
+    this.service = this.$app.$def.getService();
+    await this.load(false);
+  },
+  pickSubject(report) {
+    if (!report || !Array.isArray(report.subjects)) return null;
+    const subs = report.subjects;
+    if (this.paperId) {
+      for (let i = 0; i < subs.length; i++) {
+        if (String(subs[i].paperId || '') === String(this.paperId)) return subs[i];
+      }
+    }
+    if (this.subjectName) {
+      for (let i = 0; i < subs.length; i++) {
+        if (subs[i].name === this.subjectName) return subs[i];
+      }
+    }
+    return subs.length === 1 ? subs[0] : null;
+  },
+  async load(force) {
+    this.errorText = '';
+    this.loading = true;
+    try {
+      const st = this.service.getState();
+      if (st.mode === 'guest') {
+        this.errorText = '请先登录学生账户';
+        this.loading = false;
+        return;
+      }
+      let report = st.mode === 'online' ? this.service.getCachedReport(this.examId) : null;
+      if (!report) report = await this.service.getReport(this.examId);
+      let sub = this.pickSubject(report);
+      if (sub && !sub.paperId && st.mode === 'online') {
+        try {
+          const fresh = await this.service.getReport(this.examId, true);
+          if (fresh) report = fresh;
+          sub = this.pickSubject(report);
+        } catch (e) {
+          // 离线时保留旧缓存，下面的提示会说明缺少试卷信息
+        }
+      }
+      if (!sub && st.mode === 'online' && force === true) {
+        const fresh = await this.service.getReport(this.examId, true);
+        report = fresh;
+        sub = this.pickSubject(report);
+      }
+      if (!sub) {
+        this.hasSubject = false;
+        this.loading = false;
+        return;
+      }
+      this.hasSubject = true;
+      this.subject = sub;
+      this.resolvedPaperId = sub.paperId || this.paperId || '';
+      this.examName = report.examName || '';
+      this.color = sub.color || '#0B8F83';
+      if (st.mode === 'demo') {
+        this.noteText = '演示数据 · 非真实成绩';
+        this.noteOk = false;
+      } else if (st.pluginOnline) {
+        this.noteText = '在线 · 来自智学网';
+        this.noteOk = true;
+      } else {
+        this.noteText = '离线 · 使用缓存数据';
+        this.noteOk = false;
+      }
+      if (!this.resolvedPaperId) {
+        this.errorText = '这份报告缺少试卷信息，请回首页同步全部成绩后再试';
+      }
+    } catch (e) {
+      this.errorText = (e && e.message) || '加载失败，点击重试';
+    }
+    this.loading = false;
+  },
+  retry() {
+    this.load(true);
+  },
+  openChecksheet(mode) {
+    if (!this.resolvedPaperId) {
+      this.errorText = '这份报告缺少试卷信息，请回首页同步全部成绩后再试';
+      return;
+    }
+    router.push({
+      uri: 'pages/checksheet',
+      params: {
+        examId: this.examId,
+        paperId: this.resolvedPaperId,
+        subjectName: this.subject.name,
+        examName: this.examName,
+        mode: mode || 'score',
+      },
+    });
+  },
+  openErrorbook() {
+    if (!this.resolvedPaperId) {
+      this.errorText = '这份报告缺少试卷信息，请回首页同步全部成绩后再试';
+      return;
+    }
+    router.push({
+      uri: 'pages/errorbook',
+      params: {
+        examId: this.examId,
+        paperId: this.resolvedPaperId,
+        subjectName: this.subject.name,
+      },
+    });
+  },
+  goBack() {
+    router.back();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.err-text {
+  color: #B23A3A;
+}
+.hint-action {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #078C7F;
+  font-weight: bold;
+  margin-top: 8px;
+}
+.subject-body {
+  width: 196px;
+  flex-direction: column;
+  align-items: center;
+}
+.hero-card {
+  width: 196px;
+  padding: 12px;
+  border-radius: 22px;
+  background-color: #DDF6F1;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #BEE9E2;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+.hero-row {
+  flex-direction: row;
+  align-items: center;
+}
+.hero-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 5px;
+  margin-right: 7px;
+}
+.hero-name {
+  flex: 1;
+  font-size: 20px;
+  line-height: 28px;
+  height: 28px;
+  font-weight: bold;
+  color: #0B4F49;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.hero-score {
+  font-size: 26px;
+  line-height: 32px;
+  height: 32px;
+  font-weight: bold;
+  color: #0B5B55;
+}
+.hero-full {
+  font-size: 13px;
+  line-height: 18px;
+  height: 18px;
+  color: #3B7F78;
+  margin-left: 3px;
+}
+.hero-exam {
+  font-size: 11px;
+  line-height: 16px;
+  color: #3B7F78;
+  margin-top: 5px;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.entry-card {
+  width: 196px;
+  padding: 12px 12px;
+  border-radius: 18px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 7px;
+}
+.entry-card-err {
+  background-color: #FFF8F3;
+  border-color: #F4DAC7;
+}
+.entry-mid {
+  flex: 1;
+  flex-direction: column;
+}
+.entry-title {
+  font-size: 17px;
+  line-height: 23px;
+  height: 23px;
+  font-weight: bold;
+  color: #14343B;
+}
+.entry-title-err {
+  color: #9A4A16;
+}
+.entry-sub {
+  font-size: 11px;
+  line-height: 16px;
+  color: #6E858A;
+  margin-top: 2px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.entry-arrow {
+  flex-shrink: 0;
+  width: 16px;
+  font-size: 22px;
+  line-height: 28px;
+  height: 28px;
+  color: #8CBDB7;
+  text-align: right;
+  margin-left: 4px;
+}
+.demo-note {
+  margin-top: 4px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background-color: #FFF3D1;
+}
+.demo-note-txt {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #986300;
+}
+.note-ok {
+  background-color: #DDF6F1;
+}
+.note-txt-ok {
+  color: #0B7F73;
+}
+</style>

@@ -15,12 +15,21 @@
 
 import storage from '@system.storage';
 import { createZhixueClient } from './zhixueClient.js';
-import { DEMO_STUDENT, DEMO_EXAMS, DEMO_REPORTS, getSubjectColor } from './mockData.js';
+import {
+  DEMO_STUDENT,
+  DEMO_EXAMS,
+  DEMO_REPORTS,
+  getSubjectColor,
+  getDemoChecksheet,
+  getDemoErrorbook,
+  getDemoHomeworks,
+} from './mockData.js';
 
 const STORAGE_KEY = 'wrist_zhixue_session_v1';
 const CACHE_KEY = 'wrist_zhixue_cache_v1';
 const CACHE_VERSION = 1;
 const MAX_CACHED_EXAMS = 20;
+const MAX_CACHED_DETAILS = 24;
 const SYNC_STALE_MS = 30 * 60 * 1000;
 
 function normalizeStudent(raw) {
@@ -44,6 +53,15 @@ function accountKey(stu) {
 
 function numOrNull(value) {
   return typeof value === 'number' && isFinite(value) ? value : null;
+}
+
+function numFrom(value) {
+  if (typeof value === 'number' && isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (isFinite(parsed)) return parsed;
+  }
+  return null;
 }
 
 function normalizeExam(item) {
@@ -73,13 +91,20 @@ function normalizeExamList(rawList) {
 function normalizeReport(raw, fallback) {
   const src = raw || {};
   const fb = fallback || {};
+  const examIdStr = String(src.examId || fb.id || '');
   const subjRaw = Array.isArray(src.subjects) ? src.subjects : [];
   const subjects = [];
   for (let i = 0; i < subjRaw.length; i++) {
     const s = subjRaw[i];
     if (!s || !s.name) continue;
+    let paperId = s.paperId ? String(s.paperId) : '';
+    if (!paperId && examIdStr.indexOf('demo-') === 0) {
+      paperId = 'demo-' + examIdStr + '-' + String(s.name);
+    }
     subjects.push({
       name: String(s.name),
+      paperId,
+      subjectCode: s.subjectCode ? String(s.subjectCode) : '',
       score: numOrNull(s.score),
       standardScore: numOrNull(s.standardScore),
       grade: s.grade ? String(s.grade) : '',
@@ -88,7 +113,7 @@ function normalizeReport(raw, fallback) {
   const cRank = typeof src.classRank === 'number' && isFinite(src.classRank) ? src.classRank : 0;
   const gRank = typeof src.gradeRank === 'number' && isFinite(src.gradeRank) ? src.gradeRank : 0;
   return {
-    examId: String(src.examId || fb.id || ''),
+    examId: examIdStr,
     examName: String(src.examName || fb.name || ''),
     date: String(src.date || fb.date || ''),
     totalScore: numOrNull(src.totalScore),
@@ -103,6 +128,8 @@ function decorateReport(report) {
   const src = report || {};
   const subjects = (src.subjects || []).map((item) => ({
     name: item.name,
+    paperId: item.paperId || '',
+    subjectCode: item.subjectCode || '',
     score: typeof item.score === 'number' && isFinite(item.score) ? item.score : '--',
     standardScore: typeof item.standardScore === 'number' && isFinite(item.standardScore) ? item.standardScore : '--',
     color: getSubjectColor(item.name),
@@ -118,6 +145,153 @@ function decorateReport(report) {
     gradeRank: typeof src.gradeRank === 'number' ? src.gradeRank : 0,
     subjects,
   };
+}
+
+function normalizeImageUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (text.indexOf('//') === 0) return 'https:' + text;
+  return text;
+}
+
+function normalizeChecksheet(raw, meta) {
+  const src = raw || {};
+  const m = meta || {};
+  const topicRaw = Array.isArray(src.topics) ? src.topics : [];
+  const topics = [];
+  for (let i = 0; i < topicRaw.length; i++) {
+    const item = topicRaw[i];
+    if (!item || !item.title) continue;
+    const subs = [];
+    const subRaw = Array.isArray(item.subTopics) ? item.subTopics : [];
+    for (let j = 0; j < subRaw.length; j++) {
+      const sub = subRaw[j];
+      if (!sub || !sub.title) continue;
+      subs.push({
+        title: String(sub.title),
+        score: numFrom(sub.score),
+        standardScore: numFrom(sub.standardScore),
+      });
+    }
+    topics.push({
+      title: String(item.title),
+      score: numFrom(item.score),
+      standardScore: numFrom(item.standardScore),
+      subTopics: subs,
+    });
+  }
+  const sheetImages = [];
+  const imgRaw = Array.isArray(src.sheetImages) ? src.sheetImages : [];
+  for (let i = 0; i < imgRaw.length; i++) {
+    const url = normalizeImageUrl(imgRaw[i]);
+    if (url) sheetImages.push(url);
+  }
+  return {
+    examId: String(src.examId || m.examId || ''),
+    paperId: String(src.paperId || m.paperId || ''),
+    subjectName: String(src.subjectName || m.subjectName || ''),
+    examName: String(src.examName || m.examName || ''),
+    totalScore: numFrom(src.totalScore),
+    standardScore: numFrom(src.standardScore),
+    topics,
+    sheetImages,
+    fetchedAt: numFrom(src.fetchedAt) || Date.now(),
+  };
+}
+
+function normalizeErrorbook(raw, meta) {
+  const src = raw || {};
+  const m = meta || {};
+  const topicRaw = Array.isArray(src.topics) ? src.topics : [];
+  const topics = [];
+  for (let i = 0; i < topicRaw.length; i++) {
+    const item = topicRaw[i];
+    if (!item) continue;
+    const answerImages = [];
+    const imgRaw = Array.isArray(item.answerImages) ? item.answerImages : [];
+    for (let j = 0; j < imgRaw.length; j++) {
+      const url = normalizeImageUrl(imgRaw[j]);
+      if (url) answerImages.push(url);
+    }
+    topics.push({
+      title: String(item.title || '第' + (i + 1) + '题'),
+      score: numFrom(item.score),
+      standardScore: numFrom(item.standardScore),
+      content: String(item.content || ''),
+      answer: String(item.answer || ''),
+      analysis: String(item.analysis || ''),
+      answerUrl: normalizeImageUrl(item.answerUrl),
+      answerImages,
+      topicImgUrl: normalizeImageUrl(item.topicImgUrl),
+      analysisImgUrl: normalizeImageUrl(item.analysisImgUrl),
+      isCorrect: Boolean(item.isCorrect),
+      difficulty: numFrom(item.difficulty),
+      classScoreRate: numFrom(item.classScoreRate),
+      paperName: String(item.paperName || ''),
+      subjectName: String(item.subjectName || ''),
+    });
+  }
+  return {
+    examId: String(src.examId || m.examId || ''),
+    paperId: String(src.paperId || m.paperId || ''),
+    subjectName: String(src.subjectName || m.subjectName || ''),
+    examName: String(src.examName || m.examName || ''),
+    notice: String(src.notice || ''),
+    topics,
+    fetchedAt: numFrom(src.fetchedAt) || Date.now(),
+  };
+}
+
+function msFrom(value) {
+  const n = numFrom(value);
+  if (n === null || n <= 0) return 0;
+  return n < 1000000000000 ? Math.round(n * 1000) : Math.round(n);
+}
+
+function normalizeHomeworkItem(raw, completed) {
+  const src = raw || {};
+  return {
+    id: String(src.id || ''),
+    title: String(src.title || '未命名作业'),
+    typeName: String(src.typeName || '作业'),
+    typeCode: src.typeCode !== undefined && src.typeCode !== null ? String(src.typeCode) : '',
+    subject: String(src.subject || ''),
+    beginTime: msFrom(src.beginTime),
+    endTime: msFrom(src.endTime),
+    createTime: msFrom(src.createTime),
+    allowMakeup: Boolean(src.allowMakeup),
+    completed: Boolean(completed || src.completed),
+  };
+}
+
+function normalizeHomeworks(raw) {
+  const src = raw || {};
+  const pendingRaw = Array.isArray(src.pending) ? src.pending : [];
+  const completedRaw = Array.isArray(src.completed) ? src.completed : [];
+  const pending = [];
+  const completed = [];
+  for (let i = 0; i < pendingRaw.length; i++) {
+    pending.push(normalizeHomeworkItem(pendingRaw[i], false));
+  }
+  for (let i = 0; i < completedRaw.length; i++) {
+    completed.push(normalizeHomeworkItem(completedRaw[i], true));
+  }
+  return {
+    pending,
+    completed,
+    fetchedAt: msFrom(src.fetchedAt) || Date.now(),
+  };
+}
+
+function addLimitedDetail(map, key, value) {
+  const out = Object.assign({}, map || {});
+  out[key] = value;
+  const keys = Object.keys(out);
+  while (keys.length > MAX_CACHED_DETAILS) {
+    const oldKey = keys.shift();
+    delete out[oldKey];
+  }
+  return out;
 }
 
 export function createZhixueService() {
@@ -303,13 +477,17 @@ export function createZhixueService() {
       const id = list[i].id;
       if (oldReports[id]) reports[id] = oldReports[id];
     }
+    const old = cache || {};
     cache = {
       v: CACHE_VERSION,
       account: accountKey(state.student),
-      syncedAt: (cache && cache.syncedAt) || 0,
+      syncedAt: old.syncedAt || 0,
       examsAt: Date.now(),
       exams: list,
       reports,
+      checksheets: old.checksheets || {},
+      errorbooks: old.errorbooks || {},
+      homeworks: old.homeworks || null,
     };
     await saveCache();
   }
@@ -352,8 +530,8 @@ export function createZhixueService() {
 
   /**
    * 向 AstroBox 插件查询登录状态：
-   *   - 插件在线且已导入 Cookie → 切到 online（用插件返回的学生信息刷新账户卡片）
-   *   - 插件在线但未导入 Cookie → 若本地还留着旧的 online 缓存就退回 guest 并清掉缓存
+   *   - 插件在线且已登录智学网 → 切到 online（用插件返回的学生信息刷新账户卡片）
+   *   - 插件在线但未登录智学网 → 若本地还留着旧的 online 缓存就退回 guest 并清掉缓存
    *   - 插件离线 → 不改模式，只把 pluginOnline 置为 false（离线照常看缓存）
    * 返回 { online, loggedIn, student }
    */
@@ -448,13 +626,17 @@ export function createZhixueService() {
           const id = list[i].id;
           if (oldReports[id]) reports[id] = oldReports[id];
         }
+        const old = cache || {};
         cache = {
           v: CACHE_VERSION,
           account: accountKey(state.student),
-          syncedAt: (cache && cache.syncedAt) || 0,
+          syncedAt: old.syncedAt || 0,
           examsAt: Date.now(),
           exams: list,
           reports,
+          checksheets: old.checksheets || {},
+          errorbooks: old.errorbooks || {},
+          homeworks: old.homeworks || null,
         };
         await saveCache();
         patchState({ pluginOnline: true, syncDone: 0, syncTotal: list.length });
@@ -713,6 +895,131 @@ export function createZhixueService() {
     return trend;
   }
 
+  function getCachedChecksheet(examId, paperId) {
+    if (!cache || !cache.checksheets) return null;
+    const key = String(examId) + '|' + String(paperId);
+    return cache.checksheets[key] || null;
+  }
+
+  async function getChecksheet(examId, paperId, meta, force) {
+    const id = String(examId || '');
+    const pid = String(paperId || '');
+    const m = meta || {};
+    if (state.mode === 'guest') throw new Error('请先登录学生账户');
+    if (state.mode === 'demo') {
+      return normalizeChecksheet(getDemoChecksheet(id, m.subjectName), {
+        examId: id,
+        paperId: pid,
+        subjectName: m.subjectName,
+        examName: m.examName,
+      });
+    }
+    if (!pid) throw new Error('缺少试卷信息，请先回到首页同步这场考试的报告');
+    const key = id + '|' + pid;
+    const rawCached = cache && cache.checksheets ? cache.checksheets[key] : null;
+    if (!force && rawCached) return rawCached;
+    try {
+      const res = await client.request(
+        'checksheet',
+        {
+          examId: id,
+          paperId: pid,
+          subjectName: m.subjectName || '',
+          examName: m.examName || '',
+        },
+        25000
+      );
+      const sheet = normalizeChecksheet(res, {
+        examId: id,
+        paperId: pid,
+        subjectName: m.subjectName,
+        examName: m.examName,
+      });
+      if (cache) {
+        const checksheets = addLimitedDetail(cache.checksheets, key, sheet);
+        cache = Object.assign({}, cache, { checksheets });
+        await saveCache();
+      }
+      return sheet;
+    } catch (e) {
+      throw e;
+    }
+  }
+
+  function getCachedErrorbook(examId, paperId) {
+    if (!cache || !cache.errorbooks) return null;
+    const key = String(examId) + '|' + String(paperId);
+    return cache.errorbooks[key] || null;
+  }
+
+  async function getErrorbook(examId, paperId, meta, force) {
+    const id = String(examId || '');
+    const pid = String(paperId || '');
+    const m = meta || {};
+    if (state.mode === 'guest') throw new Error('请先登录学生账户');
+    if (state.mode === 'demo') {
+      return normalizeErrorbook(getDemoErrorbook(), {
+        examId: id,
+        paperId: pid,
+        subjectName: m.subjectName,
+        examName: m.examName,
+      });
+    }
+    if (!pid) throw new Error('缺少试卷信息，请先回到首页同步这场考试的报告');
+    const key = id + '|' + pid;
+    const rawCached = cache && cache.errorbooks ? cache.errorbooks[key] : null;
+    if (!force && rawCached) return rawCached;
+    try {
+      const res = await client.request(
+        'errorbook',
+        {
+          examId: id,
+          paperId: pid,
+          subjectName: m.subjectName || '',
+          examName: m.examName || '',
+        },
+        25000
+      );
+      const book = normalizeErrorbook(res, {
+        examId: id,
+        paperId: pid,
+        subjectName: m.subjectName,
+        examName: m.examName,
+      });
+      if (cache) {
+        const errorbooks = addLimitedDetail(cache.errorbooks, key, book);
+        cache = Object.assign({}, cache, { errorbooks });
+        await saveCache();
+      }
+      return book;
+    } catch (e) {
+      throw e;
+    }
+  }
+
+  function getCachedHomeworks() {
+    if (!cache || !cache.homeworks) return null;
+    return cache.homeworks;
+  }
+
+  async function getHomeworks(force) {
+    if (state.mode === 'guest') throw new Error('请先登录学生账户');
+    if (state.mode === 'demo') return normalizeHomeworks(getDemoHomeworks());
+    const rawCached = cache && cache.homeworks ? cache.homeworks : null;
+    if (!force && rawCached) return rawCached;
+    try {
+      const res = await client.request('homeworks', {}, 30000);
+      const data = normalizeHomeworks(res);
+      if (cache) {
+        cache = Object.assign({}, cache, { homeworks: data });
+        await saveCache();
+      }
+      return data;
+    } catch (e) {
+      throw e;
+    }
+  }
+
   return {
     init,
     subscribe,
@@ -726,5 +1033,11 @@ export function createZhixueService() {
     getCachedReport,
     getReport,
     getTrend,
+    getCachedChecksheet,
+    getChecksheet,
+    getCachedErrorbook,
+    getErrorbook,
+    getCachedHomeworks,
+    getHomeworks,
   };
 }

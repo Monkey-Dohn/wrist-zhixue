@@ -1,6 +1,6 @@
 [package]
 name = "wrist-zhixue-plugin"
-version = "0.2.0"
+version = "0.3.9"
 edition = "2024"
 
 [lib]
@@ -12,6 +12,8 @@ serde_json = "1.0.150"
 astrobox-ng-wit = "=0.3.1"
 waki = "0.5.1"
 md-5 = "0.10.6"
+num-bigint = "0.4"
+num-traits = "0.2"
 
 [profile.release]
 lto = true

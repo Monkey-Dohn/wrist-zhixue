@@ -49,12 +49,13 @@
           </div>
 
           <text class="sec-label">各科成绩</text>
-          <div class="subj-card" for="{{sub in report.subjects}}" tid="name">
+          <div class="subj-card" for="{{sub in report.subjects}}" tid="name" @click="openSubject(sub)">
             <div class="subj-dot" style="{{ { backgroundColor: sub.color } }}"></div>
             <text class="subj-name">{{sub.name}}</text>
             <text class="subj-score">{{sub.score}}</text>
             <text class="subj-full">/ {{sub.standardScore}}</text>
             <text if="{{sub.deltaText}}" class="subj-delta {{sub.deltaCls}}">{{sub.deltaText}}</text>
+            <text class="subj-arrow">›</text>
           </div>
 
           <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
@@ -252,6 +253,17 @@ export default {
   goBack() {
     router.back();
   },
+  openSubject(sub) {
+    if (!sub) return;
+    router.push({
+      uri: 'pages/subject',
+      params: {
+        examId: this.examId,
+        paperId: sub.paperId || '',
+        subjectName: sub.name || '',
+      },
+    });
+  },
 };
 </script>
 
@@ -443,7 +455,7 @@ export default {
   margin-right: 8px;
 }
 .subj-name {
-  width: 54px;
+  flex: 1;
   font-size: 16px;
   line-height: 22px;
   height: 22px;
@@ -451,6 +463,16 @@ export default {
   color: #1B333A;
   lines: 1;
   text-overflow: ellipsis;
+}
+.subj-arrow {
+  flex-shrink: 0;
+  width: 10px;
+  font-size: 18px;
+  line-height: 22px;
+  height: 22px;
+  color: #8CBDB7;
+  text-align: right;
+  margin-left: 2px;
 }
 .subj-score {
   flex-shrink: 0;

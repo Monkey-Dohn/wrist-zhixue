@@ -137,3 +137,150 @@ export function getSubjectColor(name) {
   const palette = ['#2F70D8', '#7C4DDB', '#0A8FA8', '#149447', '#E8771B', '#B27A08', '#D33A3A', '#0E9384'];
   return palette[Math.abs(hash) % palette.length];
 }
+
+/** 演示用小题分与答题卡（全部为虚构示例） */
+export function getDemoChecksheet(examId, subjectName) {
+  const report = DEMO_REPORTS[examId] || DEMO_REPORTS['demo-2026-mid'];
+  let subj = null;
+  for (let i = 0; i < report.subjects.length; i += 1) {
+    if (report.subjects[i].name === subjectName) {
+      subj = report.subjects[i];
+      break;
+    }
+  }
+  const total = subj ? subj.score : 100;
+  const full = subj ? subj.standardScore : 150;
+  return {
+    examId,
+    paperId: 'demo-paper',
+    subjectName: subjectName || '数学',
+    examName: report.examName,
+    totalScore: total,
+    standardScore: full,
+    topics: [
+      {
+        title: '第1题',
+        score: 5,
+        standardScore: 5,
+        subTopics: [
+          { title: '(1)', score: 2, standardScore: 2 },
+          { title: '(2)', score: 3, standardScore: 3 },
+        ],
+      },
+      {
+        title: '第2题',
+        score: 4,
+        standardScore: 6,
+        subTopics: [
+          { title: '(1)', score: 2, standardScore: 2 },
+          { title: '(2)', score: 1, standardScore: 2 },
+          { title: '(3)', score: 1, standardScore: 2 },
+        ],
+      },
+      {
+        title: '第3题',
+        score: 10,
+        standardScore: 12,
+        subTopics: [
+          { title: '(1)', score: 4, standardScore: 4 },
+          { title: '(2)', score: 6, standardScore: 8 },
+        ],
+      },
+    ],
+    sheetImages: ['/common/demo_sheet.png'],
+  };
+}
+
+/** 演示用 AI 错题本（虚构示例） */
+export function getDemoErrorbook() {
+  return {
+    topics: [
+      {
+        title: '第12题',
+        score: 3,
+        standardScore: 5,
+        content: '已知函数 f(x)=x³-3x+1，求 f(x) 在区间 [-2, 2] 上的最大值与最小值。',
+        answer: '最大值为 3，最小值为 -1。',
+        analysis: '先求导得到 f’(x)=3x²-3=3(x+1)(x-1)，再比较端点与极值点的函数值即可。',
+        isCorrect: false,
+      },
+      {
+        title: '第18题',
+        score: 4,
+        standardScore: 8,
+        content: '在三角形 ABC 中，已知 a=3，b=4，C=60°，求边 c 的长度与三角形面积。',
+        answer: 'c=√13，面积为 3√3。',
+        analysis: '先用余弦定理 c²=a²+b²-2ab·cosC，再用面积公式 S=1/2·ab·sinC。',
+        isCorrect: false,
+      },
+    ],
+  };
+}
+
+/** 演示用在线作业列表（虚构示例） */
+export function getDemoHomeworks() {
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  return {
+    pending: [
+      {
+        id: 'demo-hw-1',
+        title: '数学：导数综合练习',
+        typeName: '在线作业',
+        typeCode: '105',
+        subject: '数学',
+        beginTime: now - day,
+        endTime: now + 2 * day,
+        allowMakeup: true,
+        completed: false,
+      },
+      {
+        id: 'demo-hw-2',
+        title: '语文：文言文阅读训练',
+        typeName: '自由出题',
+        typeCode: '102',
+        subject: '语文',
+        beginTime: now - 2 * day,
+        endTime: now + 5 * day,
+        allowMakeup: false,
+        completed: false,
+      },
+      {
+        id: 'demo-hw-3',
+        title: '英语：完形填空专项',
+        typeName: '在线作业',
+        typeCode: '105',
+        subject: '英语',
+        beginTime: now - 3 * day,
+        endTime: now - day,
+        allowMakeup: true,
+        completed: false,
+      },
+    ],
+    completed: [
+      {
+        id: 'demo-hw-4',
+        title: '物理：牛顿第二定律练习',
+        typeName: '在线作业',
+        typeCode: '105',
+        subject: '物理',
+        beginTime: now - 4 * day,
+        endTime: now - 2 * day,
+        allowMakeup: false,
+        completed: true,
+      },
+      {
+        id: 'demo-hw-5',
+        title: '化学：元素周期律小测',
+        typeName: '在线作业',
+        typeCode: '105',
+        subject: '化学',
+        beginTime: now - 6 * day,
+        endTime: now - 4 * day,
+        allowMakeup: true,
+        completed: true,
+      },
+    ],
+    fetchedAt: now,
+  };
+}

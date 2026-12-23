@@ -103,7 +103,7 @@ function buildRpk({ mode = 'release', target = 'band11', outPath } = {}) {
 
   if (target === 'band11') {
     const produced = runToolkit(rootDir, mode);
-    const finalPath = outPath || path.join(distDir, '腕上智学网.' + mode + '.rpk');
+    const finalPath = outPath || path.join(distDir, '腕上智学网.rpk');
     if (path.resolve(produced) !== path.resolve(finalPath)) {
       fs.copyFileSync(produced, finalPath);
       fs.rmSync(produced, { force: true });
@@ -118,7 +118,7 @@ function buildRpk({ mode = 'release', target = 'band11', outPath } = {}) {
   try {
     ({ nodeModulesLink: link } = prepareVela4Stage(stageDir));
     const produced = runToolkit(stageDir, mode, stageDir);
-    const finalPath = outPath || path.join(distDir, '腕上智学网-手环10.' + mode + '.rpk');
+    const finalPath = outPath || path.join(distDir, '腕上智学网-手环10.rpk');
     fs.copyFileSync(produced, finalPath);
     const sizeKB = (fs.statSync(finalPath).size / 1024).toFixed(1);
     console.log('已生成：' + finalPath + '（' + sizeKB + ' KB）');

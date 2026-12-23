@@ -1,8 +1,8 @@
 {
   "name": "wrist-zhixue",
-  "version": "1.2.1",
+  "version": "1.2.6",
   "private": true,
-  "description": "腕上智学网 — 面向小米手环 10 / 11（Xiaomi Vela，212×520）的智学网学情报告快应用",
+  "description": "腕上智学网 — 面向小米手环 10 / 11（Xiaomi Vela，212×520）的智学网学情报告、小题分、答题卡、AI错题本和在线作业快应用",
   "scripts": {
     "build": "node scripts/build-rpk.cjs --mode build",
     "release": "node scripts/build-rpk.cjs --mode release",

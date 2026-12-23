@@ -17,12 +17,14 @@
 //!   report  -> { examId, examName?, date? }
 //!              -> { report: { examId, examName, date, totalScore, standardScore,
 //!                             classRank, gradeRank,
-//!                             subjects: [ { name, score, standardScore, grade } ] } }
+//!                             subjects: [ { name, paperId, subjectCode, score, standardScore, grade } ] } }
+//!   checksheet -> { examId, paperId, subjectName? } -> { topics, sheetImages, ... }
+//!   errorbook  -> { examId, paperId, subjectName? } -> { topics, notice? }
+//!   homeworks  -> {} -> { pending: [...], completed: [...], fetchedAt }
 //!
-//! 登录方式：智学网学生端的账号密码登录走 open.changyan.com 的 SSO + 极验验证码，
-//! 无法在无浏览器的 WASI 插件里完成。因此在线模式采用「浏览器 Cookie」：
-//! 在插件控制台（AstroBox 里的「腕上智学网助手」页面）点「打开智学网登录」，
-//! 在浏览器里登录后把 Cookie 粘贴 / 从剪贴板读入，插件校验通过后即保持在线态。
+//! 登录方式：插件控制台直接输入智学网账号密码，通过网页登录接口 + SSO 换到
+//! 登录 Cookie 后保持在线态；登录成功后自动读取学生信息，手环同步即可使用。
+//! interconnect 的 login 动作仍保留直接传 cookie 的兼容入口。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +34,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use astrobox_ng_wit::astrobox::psys_host::interconnect;
 use astrobox_ng_wit::astrobox::psys_host::register;
 use astrobox_ng_wit::astrobox::psys_host::ui_v3::{self, Element, ElementType, Event, FlexDirection};
-use astrobox_ng_wit::astrobox::psys_host::{clipboard, device, dialog, thirdpartyapp, timer};
+use astrobox_ng_wit::astrobox::psys_host::{device, thirdpartyapp, timer};
 use astrobox_ng_wit::export;
 use astrobox_ng_wit::exports::astrobox::psys_plugin::event_v3::{EventType, Guest as EventGuest};
 use astrobox_ng_wit::exports::astrobox::psys_plugin::lifecycle::Guest as LifecycleGuest;
@@ -44,20 +46,23 @@ use waki::{Client as HttpClient, Method as HttpMethod};
 /// 手环端快应用的包名（与 src/manifest.json 的 package 一致）
 const PACKAGE_NAME: &str = "com.wrist.zhixue";
 const PROTOCOL_VERSION: u64 = 1;
-const PLUGIN_VERSION: &str = "0.2.0";
+const PLUGIN_VERSION: &str = "0.3.9";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// 智学网 Web 端固定的盐值：authtoken = md5(guid + timestamp + SALT)
 const AUTH_SALT: &str = "iflytek!@#123student";
 const ZHIXUE_ORIGIN: &str = "https://www.zhixue.com";
-const ZHIXUE_LOGIN_PAGE: &str = "https://www.zhixue.com/wap_login.html";
+/// 智学网当前线上统一登录（CAS/SSO）入口；网页 /edition/login 已被极验验证码拦截。
+const SSO_BASE: &str = "https://sso.zhixue.com/sso_alpha";
+const SSO_SERVICE: &str = "https://www.zhixue.com:443/ssoservice.jsp";
+const SSO_REFERER: &str = "https://www.zhixue.com/wap_login.html";
 
-// 插件控制台界面里的按钮事件 id
-const EVT_COOKIE_INPUT: &str = "zx-cookie-input";
-const EVT_CLIPBOARD: &str = "zx-clipboard";
-const EVT_IMPORT: &str = "zx-import";
+// 插件控制台界面里的按钮/输入事件 id
+const EVT_ACCOUNT_INPUT: &str = "zx-account-input";
+const EVT_PASSWORD_INPUT: &str = "zx-password-input";
+const EVT_CAPTCHA_INPUT: &str = "zx-captcha-input";
+const EVT_REFRESH_CAPTCHA: &str = "zx-refresh-captcha";
+const EVT_PASSWORD_LOGIN: &str = "zx-password-login";
 const EVT_LOGOUT: &str = "zx-logout";
-const EVT_REFRESH: &str = "zx-refresh";
-const EVT_OPEN_LOGIN_PAGE: &str = "zx-open-login";
 const EVT_LAUNCH_APP: &str = "zx-launch";
 
 struct Plugin;
@@ -85,11 +90,21 @@ struct AppState {
     last_action: String,
     handled: u64,
     notice: Option<(bool, String)>,
-    cookie_input: String,
+    account_input: String,
+    password_input: String,
+    captcha_input: String,
+    captcha_id: String,
+    captcha_url: String,
+    captcha_cookie: String,
+    device_id: String,
     session: Option<Session>,
     selected_device: Option<String>,
     device_count: usize,
     registered_count: usize,
+    render_width: u32,
+    render_height: u32,
+    sheet_title: String,
+    sheet_images: Vec<String>,
     error: Option<String>,
 }
 
@@ -103,11 +118,21 @@ fn state() -> &'static Mutex<AppState> {
             last_action: "尚无请求".into(),
             handled: 0,
             notice: None,
-            cookie_input: String::new(),
+            account_input: String::new(),
+            password_input: String::new(),
+            captcha_input: String::new(),
+            captcha_id: String::new(),
+            captcha_url: String::new(),
+            captcha_cookie: String::new(),
+            device_id: String::new(),
             session: None,
             selected_device: None,
             device_count: 0,
             registered_count: 0,
+            render_width: 360,
+            render_height: 760,
+            sheet_title: String::new(),
+            sheet_images: Vec::new(),
             error: None,
         })
     })
@@ -133,6 +158,24 @@ fn set_notice(ok: bool, text: impl Into<String>) {
 
 // ---------------------------------------------------------------- 插件控制台界面
 
+// 复用 AstroBox 自身的主题变量：系统切到浅色/深色时 --color-bg、--color-text、
+// --color-card-bg 等会跟着变，插件无需轮询或额外 API。
+const C_BG: &str = "var(--color-bg)";
+const C_TEXT: &str = "var(--color-text)";
+const C_CARD_BG: &str = "var(--color-card-bg)";
+const C_INPUT_BG: &str = "var(--color-card-bg-deep)";
+const C_BORDER: &str = "color-mix(in srgb, var(--color-text) 20%, transparent)";
+const C_BODY: &str = "color-mix(in srgb, var(--color-text) 78%, transparent)";
+const C_MUTED: &str = "color-mix(in srgb, var(--color-text) 64%, transparent)";
+const C_SUBTLE: &str = "color-mix(in srgb, var(--color-text) 50%, transparent)";
+const C_ACCENT: &str = "color-mix(in srgb, #0FA596 68%, var(--color-text))";
+const C_SOFT_BG: &str = "color-mix(in srgb, var(--color-text) 10%, transparent)";
+const C_CARD_BORDER: &str = "color-mix(in srgb, #0FA596 42%, transparent)";
+const C_OK_BG: &str = "color-mix(in srgb, #16A34A 16%, transparent)";
+const C_OK_FG: &str = "color-mix(in srgb, #16A34A 64%, var(--color-text))";
+const C_DANGER_BG: &str = "var(--color-danger-bg)";
+const C_DANGER_FG: &str = "var(--color-danger-text)";
+
 fn label(text: impl Into<String>, color: &str, size: u32) -> Element {
     let text = text.into();
     Element::new(ElementType::P, Some(&text))
@@ -144,9 +187,9 @@ fn button(text: &str, bg: &str, fg: &str) -> Element {
     Element::new(ElementType::Button, Some(text))
         .bg(bg)
         .text_color(fg)
-        .size(13)
-        .padding(9)
-        .radius(10)
+        .size(15)
+        .padding(12)
+        .radius(12)
 }
 
 fn render_current() {
@@ -157,18 +200,22 @@ fn render_current() {
 }
 
 fn render(element_id: &str) {
-    let (conn_status, last_action, handled, notice, cookie_input, _device_count, registered_count) =
-        with_state(|s| {
-            (
-                s.conn_status.clone(),
-                s.last_action.clone(),
-                s.handled,
-                s.notice.clone(),
-                s.cookie_input.clone(),
-                s.device_count,
-                s.registered_count,
-            )
-        });
+    // 未登录且还没取过验证码时先取一张图形验证码（阻塞很短，只在首次打开/退出登录后发生）。
+    let need_captcha = with_state(|s| {
+        s.session.is_none() && s.captcha_id.is_empty() && s.captcha_url.is_empty()
+    });
+    if need_captcha {
+        let _ = refresh_captcha_inner();
+    }
+    let (conn_status, last_action, handled, notice, registered_count) = with_state(|s| {
+        (
+            s.conn_status.clone(),
+            s.last_action.clone(),
+            s.handled,
+            s.notice.clone(),
+            s.registered_count,
+        )
+    });
     let session_info = with_state(|s| {
         s.session.as_ref().map(|sess| {
             let st = &sess.student;
@@ -180,15 +227,123 @@ fn render(element_id: &str) {
         })
     });
 
+    let (account_input, password_input, captcha_input, captcha_url) =
+        with_state(|s| (s.account_input.clone(), s.password_input.clone(), s.captcha_input.clone(), s.captcha_url.clone()));
+    let (sheet_title, sheet_images) =
+        with_state(|s| (s.sheet_title.clone(), s.sheet_images.clone()));
+
+    // 输入框用非受控的 default-value：前端 input 渲染器只有在插件重新 render 时才更新
+    // value，受控 value 会让每次按键立刻被重置成空串，表现为「输不进去」。
+    let account_box = Element::new(ElementType::Input, None)
+        .prop("placeholder", "智学网账号（手机号 / 准考证号）")
+        .prop("default-value", &account_input)
+        .height(58)
+        .padding_left(14)
+        .padding_right(14)
+        .radius(14)
+        .bg(C_INPUT_BG)
+        .border(1, C_BORDER)
+        .text_color(C_TEXT)
+        .size(16)
+        .width_full()
+        .on(Event::Input, EVT_ACCOUNT_INPUT);
+
+    let password_box = Element::new(ElementType::Input, None)
+        .prop("placeholder", "智学网密码")
+        .prop("type", "password")
+        .prop("default-value", &password_input)
+        .height(58)
+        .padding_left(14)
+        .padding_right(14)
+        .radius(14)
+        .bg(C_INPUT_BG)
+        .border(1, C_BORDER)
+        .text_color(C_TEXT)
+        .size(16)
+        .width_full()
+        .on(Event::Input, EVT_PASSWORD_INPUT);
+
+    let captcha_box = Element::new(ElementType::Input, None)
+        .prop("placeholder", "图形验证码")
+        .prop("default-value", &captcha_input)
+        .height(58)
+        .padding_left(10)
+        .padding_right(10)
+        .radius(14)
+        .bg(C_INPUT_BG)
+        .border(1, C_BORDER)
+        .text_color(C_TEXT)
+        .size(15)
+        .flex_grow(1.0)
+        .on(Event::Input, EVT_CAPTCHA_INPUT);
+
+    let captcha_image = if captcha_url.is_empty() {
+        Element::new(ElementType::Div, Some("点右侧刷新"))
+            .height(42)
+            .width(126)
+            .flex()
+            .align_center()
+            .justify_center()
+            .radius(8)
+            .bg(C_CARD_BG)
+            .text_color(C_ACCENT)
+            .size(12)
+    } else {
+        Element::new(ElementType::Image, Some(&captcha_url))
+            .prop("src", &captcha_url)
+            .prop("alt", "图形验证码")
+            .height(42)
+            .width(126)
+            .radius(8)
+            .bg("#FFFFFF")
+    };
+    let captcha_row = Element::new(ElementType::Div, None)
+        .flex()
+        .flex_direction(FlexDirection::Row)
+        .align_center()
+        .gap(8)
+        .width_full()
+        .child(captcha_box)
+        .child(captcha_image)
+        .child(
+            button("换一张", C_SOFT_BG, C_ACCENT)
+                .height(50)
+                .padding(8)
+                .size(13)
+                .on(Event::Click, EVT_REFRESH_CAPTCHA),
+        );
+
+    let login_form = Element::new(ElementType::Div, None)
+        .flex()
+        .flex_direction(FlexDirection::Column)
+        .gap(12)
+        .width_full()
+        .child(label("智学网账号登录", C_ACCENT, 19))
+        .child(label("输入账号密码和图形验证码登录，手环即可同步学情报告、小题分、答题卡、错题本和作业", C_MUTED, 12))
+        .child(account_box)
+        .child(password_box)
+        .child(captcha_row)
+        .child(
+            button("登录并自动配置", "#0FA596", "#FFFFFF")
+                .height(50)
+                .width_full()
+                .on(Event::Click, EVT_PASSWORD_LOGIN),
+        );
+
     let header = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Column)
-        .gap(3)
-        .child(label("腕上智学网助手", "#0B5B55", 20))
+        .gap(4)
+        .child(label("腕上智学网助手", C_ACCENT, 22))
         .child(label(
-            "把智学网「学情报告」同步到小米手环上的「腕上智学网」",
-            "#4E7378",
+            "把智学网学情报告、小题分、答题卡、错题本和作业同步到小米手环上的「腕上智学网」",
+            C_MUTED,
             12,
+        ))
+        .child(label(
+            "此插件不会收集你的任何信息，作者对你的成绩没有任何兴趣💩",
+            C_SUBTLE,
+            11,
         ));
 
     let login_line = match &session_info {
@@ -199,114 +354,128 @@ fn render(element_id: &str) {
             }
             s
         }
-        None => "未登录：在下面导入智学网 Cookie 后即可在线读取".to_string(),
+        None => "未登录：输入上方账号、密码和图形验证码登录".to_string(),
     };
 
     let status_card = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Column)
-        .gap(4)
-        .padding(12)
-        .radius(14)
-        .bg("#FFFFFF")
-        .border(1, "#D3EDE8")
+        .gap(6)
+        .padding(14)
+        .radius(16)
+        .bg(C_CARD_BG)
+        .border(1, C_CARD_BORDER)
         .width_full()
-        .child(label(format!("登录状态：{login_line}"), "#0B8F83", 14))
+        .child(label(format!("登录状态：{login_line}"), C_ACCENT, 15))
         .child(label(
             format!("手环通道：{conn_status} · 已注册 {registered_count} 个"),
-            "#3F666C",
-            12,
+            C_BODY,
+            13,
         ))
         .child(label(
             format!("手环请求：已处理 {handled} 次，最近一次 {last_action}"),
-            "#3F666C",
-            12,
+            C_BODY,
+            13,
         ));
 
-    let tip_text = "使用步骤：① 点「打开智学网登录」，在手机浏览器里登录 zhixue.com；② 回到这里，点「读取剪贴板」或把 Cookie 粘贴到下面输入框；③ 点「导入并登录」。之后手环上重新打开「腕上智学网」即可显示真实学情报告。";
-
-    let input_row = Element::new(ElementType::Div, None)
+    let action_row = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Row)
-        .gap(8)
-        .align_center()
+        .gap(10)
         .width_full()
         .child(
-            Element::new(ElementType::Input, None)
-                .prop("placeholder", "在这里粘贴智学网 Cookie 或整段 cURL")
-                .prop("value", &cookie_input)
+            button("在手环上打开应用", C_SOFT_BG, C_ACCENT)
                 .flex_grow(1.0)
-                .padding(10)
-                .radius(10)
-                .bg("#FFFFFF")
-                .border(1, "#BEE9E2")
-                .text_color("#12363C")
-                .size(13)
-                .on(Event::Input, EVT_COOKIE_INPUT),
-        )
-        .child(button("读取剪贴板", "#E2F8F4", "#0B7F73").on(Event::Click, EVT_CLIPBOARD))
-        .child(button("导入并登录", "#05A99A", "#FFFFFF").on(Event::Click, EVT_IMPORT));
-
-    let actions = Element::new(ElementType::Div, None)
-        .flex()
-        .flex_direction(FlexDirection::Column)
-        .gap(8)
-        .width_full()
-        .child(
-            Element::new(ElementType::Div, None)
-                .flex()
-                .flex_direction(FlexDirection::Row)
-                .gap(8)
-                .align_center()
-                .width_full()
-                .child(
-                    button("打开智学网登录", "#0B8F83", "#FFFFFF")
-                        .on(Event::Click, EVT_OPEN_LOGIN_PAGE),
-                )
-                .child(
-                    button("在手环上打开应用", "#E2F8F4", "#0B7F73")
-                        .on(Event::Click, EVT_LAUNCH_APP),
-                ),
+                .on(Event::Click, EVT_LAUNCH_APP),
         )
         .child(
-            Element::new(ElementType::Div, None)
-                .flex()
-                .flex_direction(FlexDirection::Row)
-                .gap(8)
-                .align_center()
-                .width_full()
-                .child(
-                    button("刷新设备并重新注册", "#E2F8F4", "#0B7F73")
-                        .on(Event::Click, EVT_REFRESH),
-                )
-                .child(button("退出登录", "#FCE9E9", "#B23A3A").on(Event::Click, EVT_LOGOUT)),
+            button("退出登录", C_DANGER_BG, C_DANGER_FG)
+                .flex_grow(1.0)
+                .on(Event::Click, EVT_LOGOUT),
         );
 
+    let (render_w, render_h) = with_state(|s| {
+        (
+            if s.render_width > 0 { s.render_width } else { 360 },
+            if s.render_height > 0 { s.render_height } else { 760 },
+        )
+    });
+
+    // 背景与文字直接继承 AstroBox 主题变量：系统切浅色变白底黑字，切深色变黑底白字。
+    // 仍保留 bleed 铺满和左右对称内边距，避免浅色模式下边缘露出底色或右侧留白。
+    let bleed = 16u32;
     let mut root = Element::new(ElementType::Div, None)
         .flex()
         .flex_direction(FlexDirection::Column)
-        .width_full()
-        .min_height(260)
-        .padding(16)
-        .gap(10)
-        .bg("#F0FAF8")
-        .text_color("#12363C")
-        .child(header)
-        .child(status_card)
-        .child(label("导入智学网 Cookie", "#0B5B55", 15))
-        .child(label(tip_text, "#3F666C", 12))
-        .child(input_row)
-        .child(actions);
+        .width(render_w + 68)
+        .min_height(render_h + bleed)
+        .relative()
+        .bottom(bleed)
+        .padding_left(4)
+        .padding_right(4)
+        .padding_top(bleed + 18)
+        .padding_bottom(24)
+        .gap(16)
+        .bg(C_BG)
+        .text_color(C_TEXT)
+        .child(header);
+    if session_info.is_none() {
+        root = root.child(login_form);
+    }
+    root = root.child(status_card);
+    if session_info.is_some() {
+        root = root.child(action_row);
+    }
+
+    if session_info.is_some() && !sheet_images.is_empty() {
+        let shown = sheet_images.len().min(6);
+        let mut sheet_card = Element::new(ElementType::Div, None)
+            .flex()
+            .flex_direction(FlexDirection::Column)
+            .gap(8)
+            .padding(14)
+            .radius(16)
+            .bg(C_CARD_BG)
+            .border(1, C_CARD_BORDER)
+            .width_full()
+            .child(label("最近查看的答题卡", C_ACCENT, 15))
+            .child(label(
+                format!(
+                    "{} · 共 {} 页{}",
+                    if sheet_title.is_empty() { "答题卡" } else { sheet_title.as_str() },
+                    sheet_images.len(),
+                    if sheet_images.len() > shown { "（显示前 6 页）" } else { "" }
+                ),
+                C_MUTED,
+                12,
+            ));
+        for (idx, url) in sheet_images.iter().take(shown).enumerate() {
+            let alt = format!("答题卡第 {} 页", idx + 1);
+            sheet_card = sheet_card
+                .child(label(format!("第 {} 页", idx + 1), C_BODY, 12))
+                .child(
+                    Element::new(ElementType::Image, Some(url))
+                        .prop("src", url)
+                        .prop("alt", &alt)
+                        .width_full()
+                        .height(480)
+                        .radius(12)
+                        .border(1, C_BORDER)
+                        .bg("#FFFFFF"),
+                );
+        }
+        root = root.child(sheet_card);
+    }
 
     if let Some((ok, text)) = notice {
         root = root.child(
             Element::new(ElementType::Div, Some(&text))
-                .padding(10)
-                .radius(10)
-                .bg(if ok { "#DDF6EA" } else { "#FCE9E9" })
-                .text_color(if ok { "#0B8A58" } else { "#B23A3A" })
+                .padding(12)
+                .radius(12)
+                .bg(if ok { C_OK_BG } else { C_DANGER_BG })
+                .text_color(if ok { C_OK_FG } else { C_DANGER_FG })
                 .width_full()
-                .size(12),
+                .size(13),
         );
     }
     ui_v3::render(element_id, root);
@@ -546,6 +715,188 @@ fn find_f64(v: &Value, keys: &[&str]) -> Option<f64> {
     }
 }
 
+fn direct_string(v: &Value, keys: &[&str]) -> Option<String> {
+    let map = v.as_object()?;
+    for key in keys {
+        if let Some(val) = map.get(*key) {
+            let text = json_scalar_to_string(val);
+            if !text.trim().is_empty() {
+                return Some(text.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn direct_f64(v: &Value, keys: &[&str]) -> Option<f64> {
+    let map = v.as_object()?;
+    for key in keys {
+        if let Some(val) = map.get(*key) {
+            match val {
+                Value::Number(n) => {
+                    if let Some(f) = n.as_f64() {
+                        return Some(f);
+                    }
+                }
+                Value::String(t) => {
+                    if let Ok(f) = t.trim().parse::<f64>() {
+                        return Some(f);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn direct_bool(v: &Value, keys: &[&str]) -> Option<bool> {
+    let map = v.as_object()?;
+    for key in keys {
+        if let Some(val) = map.get(*key) {
+            match val {
+                Value::Bool(b) => return Some(*b),
+                Value::Number(n) => return Some(n.as_i64().unwrap_or(0) != 0),
+                Value::String(s) => {
+                    let t = s.trim().to_ascii_lowercase();
+                    if t == "true" || t == "1" {
+                        return Some(true);
+                    }
+                    if t == "false" || t == "0" {
+                        return Some(false);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// 智学网有些字段把 JSON 再序列化成字符串（sheetDatas / sheetImages / imageAnswer 等）。
+fn parse_embedded_json(v: &Value) -> Value {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Value::Null
+            } else if t.starts_with('{') || t.starts_with('[') {
+                serde_json::from_str(t).unwrap_or(Value::Null)
+            } else {
+                Value::String(t.to_string())
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// 把题目/解析里常见的 HTML 片段变成手环能直接显示的纯文本。
+fn html_to_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for ch in html.chars() {
+        if ch == '<' {
+            in_tag = true;
+            tag.clear();
+            continue;
+        }
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let low = tag.to_ascii_lowercase();
+                let is_block = low.starts_with("br")
+                    || low.starts_with("p")
+                    || low.starts_with("/p")
+                    || low.starts_with("div")
+                    || low.starts_with("/div")
+                    || low.starts_with("li")
+                    || low.starts_with("/li")
+                    || low.starts_with("tr")
+                    || low.starts_with("/tr");
+                if is_block && !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                tag.clear();
+            } else if tag.len() < 64 {
+                tag.push(ch);
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    let decoded = decode_basic_entities(&out);
+    let mut lines: Vec<String> = Vec::new();
+    for line in decoded.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            lines.push(t.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn normalize_img_url(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.starts_with("//") {
+        format!("https:{t}")
+    } else if t.starts_with("http://") || t.starts_with("https://") {
+        t.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn collect_image_urls(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.starts_with('[') || t.starts_with('{') {
+                if let Ok(parsed) = serde_json::from_str::<Value>(t) {
+                    collect_image_urls(&parsed, out);
+                    return;
+                }
+            }
+            let url = normalize_img_url(t);
+            if !url.is_empty() && !out.contains(&url) {
+                out.push(url);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_image_urls(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for key in ["url", "imageUrl", "path", "imgUrl"] {
+                if let Some(val) = map.get(key) {
+                    collect_image_urls(val, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// "2026-11-12 09:30:00" -> "2026-11-12"
 fn short_date(s: &str) -> String {
     let t = s.trim();
@@ -636,24 +987,569 @@ fn normalize_cookie(raw: &str) -> Result<String, String> {
     Ok(out.join("; "))
 }
 
+// ---------------------------------------------------------------- 账号密码直登（网页端 SSO）
+
+#[derive(Default, Clone)]
+struct CookieJar {
+    pairs: Vec<(String, String)>,
+}
+
+impl CookieJar {
+    fn store_response(&mut self, resp: &waki::Response) {
+        for val in resp.headers().get_all("set-cookie").iter() {
+            let Ok(s) = val.to_str() else { continue };
+            let first = s.split(';').next().unwrap_or("").trim();
+            let Some((k, v)) = first.split_once('=') else { continue };
+            let k = k.trim();
+            let v = v.trim();
+            if k.is_empty() {
+                continue;
+            }
+            if let Some(p) = self.pairs.iter_mut().find(|(name, _)| name == k) {
+                p.1 = v.to_string();
+            } else {
+                self.pairs.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+
+    fn header(&self) -> String {
+        self.pairs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn from_header(raw: &str) -> Self {
+        let mut jar = CookieJar::default();
+        for seg in raw.split(';') {
+            let seg = seg.trim();
+            if let Some((k, v)) = seg.split_once('=') {
+                let k = k.trim();
+                if !k.is_empty() {
+                    jar.pairs.push((k.to_string(), v.trim().to_string()));
+                }
+            }
+        }
+        jar
+    }
+
+    fn get(&self, key: &str) -> String {
+        self.pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+}
+
+fn encode_pairs(pairs: &[(&str, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", url_encode(k), url_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn resolve_redirect_url(base: &str, loc: &str) -> String {
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return loc.to_string();
+    }
+    if let Some(rest) = loc.strip_prefix("//") {
+        return format!("https://{rest}");
+    }
+    if loc.starts_with('/') {
+        if let Some(p) = base.find("://") {
+            let after = &base[p + 3..];
+            if let Some(q) = after.find('/') {
+                return format!("{}{}", &base[..p + 3 + q], loc);
+            }
+            return format!("{}{}", base.trim_end_matches('/'), loc);
+        }
+    }
+    loc.to_string()
+}
+
+fn http_text(
+    method: HttpMethod,
+    url: &str,
+    jar: &mut CookieJar,
+    referer: &str,
+    form: Option<Vec<(&str, String)>>,
+) -> Result<(u16, String), String> {
+    // 智学网部分接口（如 /v1/getCaptcha）会先 302 到 open.changyan.com，
+    // AstroBox 的 WASI HTTP 不会自动跟随重定向，这里手动跟随并保留每一步的 Set-Cookie。
+    let mut cur_url = url.to_string();
+    let mut cur_method = method;
+    let mut cur_form = form;
+    for _hop in 0..4 {
+        let ck = jar.header();
+        let mut req = HttpClient::new()
+            .request(cur_method.clone(), &cur_url)
+            .connect_timeout(Duration::from_secs(15))
+            .header("User-Agent", UA)
+            .header("Accept", "*/*")
+            .header("Referer", referer);
+        if !ck.is_empty() {
+            req = req.header("Cookie", &ck);
+        }
+        if let Some(f) = &cur_form {
+            req = req.form(f.clone());
+        }
+        let resp = req.send().map_err(|e| format!("网络请求失败：{e}"))?;
+        jar.store_response(&resp);
+        let status = resp.status_code();
+        let loc = resp
+            .headers()
+            .get_all("location")
+            .iter()
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let bytes = resp.body().map_err(|e| format!("读取响应失败：{e}"))?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(l) = loc {
+                if !l.is_empty() {
+                    cur_url = resolve_redirect_url(&cur_url, &l);
+                    if matches!(status, 301 | 302 | 303) {
+                        cur_method = HttpMethod::Get;
+                        cur_form = None;
+                    }
+                    continue;
+                }
+            }
+        }
+        return Ok((status, String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    Err("网络请求重定向次数过多".into())
+}
+
+fn parse_clean_json(body: &str) -> Result<Value, String> {
+    let start = body.find('{').ok_or_else(|| "登录接口返回内容异常".to_string())?;
+    let end = body.rfind('}').ok_or_else(|| "登录接口返回内容异常".to_string())?;
+    if end <= start {
+        return Err("登录接口返回内容异常".into());
+    }
+    let raw = body[start..=end]
+        .replace("\\\r\n", " ")
+        .replace("\\\n", " ")
+        .replace("\\\r", " ");
+    serde_json::from_str(&raw).map_err(|_| "登录接口返回 JSON 解析失败".to_string())
+}
+
+fn rc4_hex(key: &str, plain: &str) -> String {
+    let mut s: Vec<u8> = (0..=255u8).collect();
+    let kb = key.as_bytes();
+    let mut j = 0usize;
+    for i in 0..256usize {
+        j = (j + s[i] as usize + kb[i % kb.len()] as usize) % 256;
+        s.swap(i, j);
+    }
+    let mut i = 0usize;
+    j = 0usize;
+    let mut out = String::new();
+    for b in plain.as_bytes() {
+        i = (i + 1) % 256;
+        j = (j + s[i] as usize) % 256;
+        s.swap(i, j);
+        let idx = (s[i] as usize + s[j] as usize) % 256;
+        let c = *b ^ s[idx];
+        out.push_str(&format!("{c:02x}"));
+    }
+    out
+}
+
+const RSA_PUB_N_HEX: &str = "ccd806a03c7391ee8f884f5902102d95f6d534d597ac42219dd8a79b1465e186c0162a6771b55e7be7422c4af494ba0112ede4eb00fc751723f2c235ca419876e7103ea904c29522b72d754f66ff1958098396f17c6cd2c9446e8c2bb5f4000a9c1c6577236a57e270bef07e7fe7bbec1f0e8993734c8bd4750e01feb21b6dc9";
+
+/// 与智学网登录页 RSAUtils 相同的 PKCS#1 v1.5 公钥加密（返回小写 hex）
+fn rsa_encrypt_hex(plain: &str) -> Result<String, String> {
+    use num_bigint::BigUint;
+    use num_traits::Num;
+    let n = BigUint::from_str_radix(RSA_PUB_N_HEX, 16).map_err(|_| "RSA 公钥无效".to_string())?;
+    let k = (n.bits() as usize + 7) / 8;
+    // 智学网页端 RSAUtils.encryptedString 把明文字符按小端顺序塞进 PKCS#1 块，
+    // 服务端解密后得到的是倒序明文再反转；所以这里必须同样把明文按字节反转，
+    // 否则账号密码校验会一直返回 1002「您提供的凭证有误」。
+    let rev: Vec<u8> = plain.as_bytes().iter().rev().copied().collect();
+    let msg = &rev[..];
+    if msg.len() + 11 > k {
+        return Err("密码过长".into());
+    }
+    let need = k - msg.len() - 3;
+    let mut rng = pseudo_uuid_v4();
+    let mut ps: Vec<u8> = Vec::with_capacity(need + 32);
+    while ps.len() < need {
+        for b in md5_hex(&rng).into_bytes() {
+            if b != 0 {
+                ps.push(b);
+            }
+        }
+        rng = md5_hex(&format!("{rng}:{}", now_ms()));
+    }
+    ps.truncate(need);
+    let mut em = Vec::with_capacity(k);
+    em.push(0x00);
+    em.push(0x02);
+    em.extend_from_slice(&ps);
+    em.push(0x00);
+    em.extend_from_slice(msg);
+    let m = BigUint::from_bytes_be(&em);
+    let c = m.modpow(&BigUint::from(65537u32), &n);
+    let bytes = c.to_bytes_be();
+    let mut padded = vec![0u8; k.saturating_sub(bytes.len())];
+    padded.extend_from_slice(&bytes);
+    let mut hex = String::with_capacity(k * 2);
+    for b in padded {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
+fn sso_failure_message(code: i64, msg: &str, data: &str) -> String {
+    let detail = if !data.trim().is_empty() { data.trim() } else { msg.trim() };
+    match code {
+        1000 => "登录会话已失效，请点「换一张」后重试".into(),
+        1002 => {
+            if detail.is_empty() || detail == "login failed" {
+                "账号或密码错误".into()
+            } else {
+                format!("登录失败：{detail}")
+            }
+        }
+        2002 => {
+            if detail.is_empty() || detail == "login failed" {
+                "尝试次数过多，请稍后再试".into()
+            } else {
+                format!("登录失败：{detail}")
+            }
+        }
+        2019 => "账号存在风险，请先在浏览器完成安全验证".into(),
+        2020 => "密码强度较弱，请先修改密码".into(),
+        2021 => "图形验证码错误，请重新输入".into(),
+        2022 => "验证码已失效，请点「换一张」后重试".into(),
+        2027 => "账号已被冻结，请先在智学网解冻".into(),
+        _ if !detail.is_empty() && detail != "login failed" => format!("登录失败：{detail}"),
+        _ => "登录失败，请检查账号和密码".into(),
+    }
+}
+
+fn refresh_captcha_inner() -> Result<(), String> {
+    let device_id = with_state(|s| {
+        if s.device_id.is_empty() {
+            s.device_id = pseudo_uuid_v4();
+        }
+        s.device_id.clone()
+    });
+    let mut jar = CookieJar::default();
+    let ext = format!("{{\"deviceId\":\"{device_id}\"}}");
+    let cap_cfg = "{\"width\":180,\"height\":60,\"textLength\":4,\"textChars\":\"\",\"fontSize\":32,\"fontColor\":\"#000\"}";
+    let query = encode_pairs(&[
+        ("appId", "zx-container-client".to_string()),
+        ("client", "web".to_string()),
+        ("service", SSO_SERVICE.to_string()),
+        ("mac", String::new()),
+        ("extInfo", ext),
+        ("captchaCustomConfig", cap_cfg.to_string()),
+        ("disableSetCookie", "true".to_string()),
+        ("callback", "cb".to_string()),
+    ]);
+    let url = format!("{SSO_BASE}/v1/getCaptcha?{query}");
+    let (status, body) = http_text(HttpMethod::Get, &url, &mut jar, SSO_REFERER, None)?;
+    if status >= 400 {
+        return Err(format!("获取图形验证码失败：HTTP {status}"));
+    }
+    let v = parse_clean_json(&body)?;
+    let id = v
+        .pointer("/data/captchaId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut cap_url = v
+        .pointer("/data/captchaUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if id.is_empty() || cap_url.is_empty() {
+        return Err("获取图形验证码失败，请稍后重试".into());
+    }
+    if cap_url.starts_with("//") {
+        cap_url = format!("https:{cap_url}");
+    } else if cap_url.starts_with("http://") {
+        cap_url = cap_url.replacen("http://", "https://", 1);
+    }
+    let cookie = jar.header();
+    with_state(|s| {
+        s.captcha_id = id;
+        s.captcha_url = cap_url;
+        s.captcha_cookie = cookie;
+        s.captcha_input.clear();
+    });
+    Ok(())
+}
+
+fn api_login_password(payload: &Value) -> Result<Value, String> {
+    let account = payload
+        .get("account")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let password = payload
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let captcha_code = payload
+        .get("captchaCode")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let captcha_id = payload
+        .get("captchaId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let captcha_cookie = payload
+        .get("captchaCookie")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut device_id = payload
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if account.is_empty() {
+        return Err("请输入智学网账号（手机号 / 准考证号 / 账号）".into());
+    }
+    if password.is_empty() {
+        return Err("请输入智学网密码".into());
+    }
+    if captcha_code.is_empty() {
+        return Err("请输入图形验证码".into());
+    }
+    if captcha_id.is_empty() || captcha_cookie.is_empty() {
+        return Err("图形验证码已失效，请点「换一张」后重试".into());
+    }
+    if device_id.is_empty() {
+        device_id = pseudo_uuid_v4();
+    }
+
+    // 0. 官方网页登录第一步：带图形验证码 POST /edition/login，拿 userId 和智学网会话 Cookie。
+    let mut zx = CookieJar::default();
+    let _ = http_text(HttpMethod::Get, "https://www.zhixue.com/wap_login.html", &mut zx, SSO_REFERER, None);
+    let enc_pw = rc4_hex("iflytzhixueweb", &password);
+    let (_, edition_body) = http_text(
+        HttpMethod::Post,
+        "https://www.zhixue.com/edition/login?from=web_login",
+        &mut zx,
+        "https://www.zhixue.com/login.html",
+        Some(vec![
+            ("loginName", account.clone()),
+            ("password", enc_pw),
+            ("description", "encrypt".to_string()),
+            ("appId", "zx-container-client".to_string()),
+            ("captchaType", "pic".to_string()),
+            ("deviceName", "web".to_string()),
+            ("client", "web".to_string()),
+            ("deviceId", device_id.clone()),
+            ("captchaId", captcha_id.clone()),
+            ("captchaCode", captcha_code.clone()),
+        ]),
+    )?;
+    let edition = parse_clean_json(&edition_body)?;
+    if edition.get("result").and_then(Value::as_str) != Some("success") {
+        let msg = edition
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let friendly = if msg.contains("验证码") {
+            "图形验证码错误或已失效，请点「换一张」后重试".to_string()
+        } else if msg.contains("密码") || msg.contains("凭证") || msg.contains("账号") {
+            "账号或密码错误".to_string()
+        } else if msg.is_empty() {
+            "登录失败，请稍后重试".to_string()
+        } else {
+            msg
+        };
+        return Err(friendly);
+    }
+    let user_id = edition
+        .pointer("/data/userId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    // 1. 官方网页登录第二步：用图形验证码会话初始化 SSO，再用 RSA 加密密码提交 loginByNormal 拿 st。
+    let mut sso = CookieJar::from_header(&captcha_cookie);
+    let sso_sid = sso.get("SSO_R_SESSION_ID");
+    if sso_sid.is_empty() {
+        return Err("验证码会话缺失，请点「换一张」后重试".into());
+    }
+    let init_query = encode_pairs(&[
+        ("service", SSO_SERVICE.to_string()),
+        ("disableSetCookie", "true".to_string()),
+        ("SSO_R_SESSION_ID", sso_sid.clone()),
+    ]);
+    let init_url = format!("{SSO_BASE}/login?{init_query}");
+    let (_, init_body) = http_text(HttpMethod::Get, &init_url, &mut sso, SSO_REFERER, None)?;
+    let init = parse_clean_json(&init_body)?;
+    let init_code = init.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let lt = init.pointer("/data/lt").and_then(Value::as_str).unwrap_or("").to_string();
+    let execution = init
+        .pointer("/data/execution")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if lt.is_empty() || execution.is_empty() {
+        let data = init.get("data").and_then(Value::as_str).unwrap_or("");
+        return Err(sso_failure_message(init_code, "获取登录票据失败", data));
+    }
+
+    let rsa_pw = rsa_encrypt_hex(&format!("LT/{lt}/{password}"))?;
+    let ext = format!("{{\"deviceId\":\"{device_id}\"}}");
+    let pairs: Vec<(&str, String)> = vec![
+        ("service", SSO_SERVICE.to_string()),
+        ("disableSetCookie", "true".to_string()),
+        ("SSO_R_SESSION_ID", sso_sid),
+        ("captchaId", captcha_id),
+        ("captchaType", "pic".to_string()),
+        ("captchaCode", captcha_code),
+        ("version", "v2".to_string()),
+        ("encode", "true".to_string()),
+        ("sourceappname", "tkyh,tkyh".to_string()),
+        ("_eventId", "submit".to_string()),
+        ("appId", "zx-container-client".to_string()),
+        ("client", "web".to_string()),
+        ("type", "loginByNormal".to_string()),
+        ("key", "auto".to_string()),
+        ("lt", lt),
+        ("execution", execution),
+        ("customLogoutUrl", "//www.zhixue.com".to_string()),
+        ("ncetAppId", "QLIqXrxyxFsURfFhp4Hmeyh09v6aYTq1".to_string()),
+        ("sysCode", String::new()),
+        ("behaviorCheckInPc", "true".to_string()),
+        ("needBehaviorCheck", "true".to_string()),
+        ("customConfig", "{\"redirectUrl\":\"https://www.zhixue.com\",\"needSsoLogin\":\"false\"}".to_string()),
+        ("extInfo", ext),
+        ("username", account.clone()),
+        ("encodeType", "R2/P/LT".to_string()),
+        ("password", rsa_pw),
+        ("useAreaExamNo", "true".to_string()),
+        ("areaCode", String::new()),
+        ("personalName", String::new()),
+    ];
+    let submit_url = format!("{SSO_BASE}/login?{}", encode_pairs(&pairs));
+    let (_, sso_body) = http_text(HttpMethod::Get, &submit_url, &mut sso, SSO_REFERER, None)?;
+    let sv = parse_clean_json(&sso_body)?;
+    let code = sv.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let sso_msg = sv.get("message").and_then(Value::as_str).unwrap_or("");
+    let sso_data = sv
+        .get("data")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if code != 1001 {
+        return Err(sso_failure_message(code, sso_msg, &sso_data));
+    }
+    let st = sv.pointer("/data/st").and_then(Value::as_str).unwrap_or("").to_string();
+    if st.is_empty() {
+        return Err(sso_failure_message(code, sso_msg, &sso_data));
+    }
+
+    // 2. 用 ticket 在智学网侧完成登录，沿用上一步 /edition/login 的会话 Cookie 拿 JSESSIONID 等
+    let (_, ticket_body) = http_text(
+        HttpMethod::Post,
+        SSO_SERVICE,
+        &mut zx,
+        SSO_REFERER,
+        Some(vec![("action", "login".to_string()), ("ticket", st)]),
+    )?;
+    // 用 /edition/login 返回的 userId 调 loginSuccess；缺失时再从响应兜底找
+    let user_id = if user_id.is_empty() {
+        find_string(&sv, &["userId"])
+            .or_else(|| parse_clean_json(&ticket_body).ok().and_then(|v| find_string(&v, &["userId"])))
+            .unwrap_or_default()
+    } else {
+        user_id
+    };
+    if !user_id.is_empty() {
+        let _ = http_text(
+            HttpMethod::Post,
+            "https://www.zhixue.com/loginSuccess/",
+            &mut zx,
+            SSO_REFERER,
+            Some(vec![("userId", user_id)]),
+        );
+    }
+    let mut raw_cookie = zx.header();
+    if !raw_cookie.is_empty() {
+        raw_cookie.push_str("; ");
+    }
+    raw_cookie.push_str(&format!(
+        "loginUserName={}; uname={}",
+        account,
+        base64_encode(account.as_bytes())
+    ));
+    let cookie = normalize_cookie(&raw_cookie)?;
+    let mut session = Session {
+        cookie,
+        xtoken: String::new(),
+        xtoken_ms: 0,
+        student: Value::Null,
+    };
+    if let Err(e) = ensure_xtoken(&mut session) {
+        return Err(format!("账号密码校验通过，但读取会话失败：{e}"));
+    }
+    let student = match fetch_student(&session) {
+        Ok(s) => s,
+        Err(e) => return Err(format!("读取学生信息失败：{e}")),
+    };
+    session.student = student.clone();
+    let name = student.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    with_state(|s| {
+        s.session = Some(session);
+        s.password_input.clear();
+        s.captcha_input.clear();
+        s.captcha_id.clear();
+        s.captcha_url.clear();
+        s.captcha_cookie.clear();
+        s.sheet_title.clear();
+        s.sheet_images.clear();
+    });
+    set_notice(true, format!("已登录智学网：{name}"));
+    render_current();
+    Ok(json!({ "student": student }))
+}
+
 // ---------------------------------------------------------------- 智学网 HTTP
 
 struct HttpText {
     body: String,
 }
 
-fn zhixue_get(path_and_query: &str, session: &Session, with_xtoken: bool) -> Result<HttpText, String> {
-    let url = format!("{ZHIXUE_ORIGIN}{path_and_query}");
+fn zhixue_get_abs(
+    url: &str,
+    session: &Session,
+    with_xtoken: bool,
+    referer: &str,
+) -> Result<HttpText, String> {
     let guid = pseudo_uuid_v4();
     let ts = now_ms().to_string();
     let authtoken = md5_hex(&format!("{guid}{ts}{AUTH_SALT}"));
 
     let mut req = HttpClient::new()
-        .request(HttpMethod::Get, &url)
+        .request(HttpMethod::Get, url)
         .connect_timeout(Duration::from_secs(10))
         .header("User-Agent", UA)
         .header("Accept", "application/json, text/plain, */*")
-        .header("Referer", "https://www.zhixue.com/")
+        .header("Referer", referer)
         .header("Cookie", &session.cookie)
         .header("authbizcode", "0001")
         .header("authguid", &guid)
@@ -670,6 +1566,11 @@ fn zhixue_get(path_and_query: &str, session: &Session, with_xtoken: bool) -> Res
         return Err(format!("智学网返回 HTTP {status}（Cookie 可能已失效）"));
     }
     Ok(HttpText { body })
+}
+
+fn zhixue_get(path_and_query: &str, session: &Session, with_xtoken: bool) -> Result<HttpText, String> {
+    let url = format!("{ZHIXUE_ORIGIN}{path_and_query}");
+    zhixue_get_abs(&url, session, with_xtoken, "https://www.zhixue.com/")
 }
 
 fn parse_json(body: &str) -> Result<Value, String> {
@@ -697,7 +1598,7 @@ fn zhixue_error_message(v: &Value, default_msg: &str) -> String {
         || info.contains("登录失效");
     if looks_unauthed {
         return format!(
-            "智学网登录已失效（{}），请在电脑 AstroBox 的「腕上智学网助手」重新导入 Cookie",
+            "智学网登录已失效（{}），请在 AstroBox 的「腕上智学网助手」重新登录",
             if info.is_empty() { "未登录" } else { info.as_str() }
         );
     }
@@ -835,6 +1736,8 @@ fn api_login(payload: &Value) -> Result<Value, String> {
     let name = student.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     with_state(|s| {
         s.session = Some(session);
+        s.sheet_title.clear();
+        s.sheet_images.clear();
     });
     set_notice(true, format!("已登录智学网：{name}"));
     render_current();
@@ -844,6 +1747,13 @@ fn api_login(payload: &Value) -> Result<Value, String> {
 fn api_logout() -> Result<Value, String> {
     with_state(|s| {
         s.session = None;
+        s.password_input.clear();
+        s.captcha_input.clear();
+        s.captcha_id.clear();
+        s.captcha_url.clear();
+        s.captcha_cookie.clear();
+        s.sheet_title.clear();
+        s.sheet_images.clear();
     });
     set_notice(true, "已退出登录，手环会回到未登录状态");
     render_current();
@@ -928,7 +1838,7 @@ fn exam_item_to_json(item: &Value) -> Option<Value> {
 
 fn api_exams() -> Result<Value, String> {
     let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
-        "尚未登录智学网，请先在电脑 AstroBox 的「腕上智学网助手」里导入 Cookie".to_string()
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
     })?;
     ensure_xtoken(&mut session)?;
     let years = fetch_academic_years(&session)?;
@@ -1025,7 +1935,7 @@ fn api_report(payload: &Value) -> Result<Value, String> {
         .to_string();
 
     let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
-        "尚未登录智学网，请先在电脑 AstroBox 的「腕上智学网助手」里导入 Cookie".to_string()
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
     })?;
     ensure_xtoken(&mut session)?;
     let path = format!(
@@ -1060,8 +1970,14 @@ fn api_report(payload: &Value) -> Result<Value, String> {
             let score = find_f64(item, &["userScore", "score", "getScore", "totalScore"]);
             let full = find_f64(item, &["standardScore", "fullScore", "manfen", "totalFullScore"]);
             let grade = find_string(item, &["grade", "level"]).unwrap_or_default();
+            let paper_id =
+                direct_string(item, &["paperId", "topicSetId", "paperSetId"]).unwrap_or_default();
+            let subject_code =
+                direct_string(item, &["subjectCode", "courseCode", "subjectId"]).unwrap_or_default();
             subjects.push(json!({
                 "name": name,
+                "paperId": paper_id,
+                "subjectCode": subject_code,
                 "score": score.map(num_json).unwrap_or(Value::Null),
                 "standardScore": full.map(num_json).unwrap_or(Value::Null),
                 "grade": grade,
@@ -1158,6 +2074,372 @@ fn api_report(payload: &Value) -> Result<Value, String> {
     }))
 }
 
+// ---------------------------------------------------------------- 小题分 / 答题卡 / 错题本 / 在线作业
+
+fn payload_id(payload: &Value, key: &str) -> Result<String, String> {
+    let val = direct_string(payload, &[key]).unwrap_or_default();
+    if val.is_empty() {
+        Err(format!("缺少 {key}"))
+    } else {
+        Ok(val)
+    }
+}
+
+fn api_checksheet(payload: &Value) -> Result<Value, String> {
+    let exam_id = payload_id(payload, "examId")?;
+    let paper_id = payload_id(payload, "paperId")?;
+    let subject_name =
+        direct_string(payload, &["subjectName", "subject"]).unwrap_or_default();
+    let exam_name = direct_string(payload, &["examName"]).unwrap_or_default();
+
+    let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
+    })?;
+    ensure_xtoken(&mut session)?;
+    let path = format!(
+        "/zhixuebao/report/checksheet/?examId={}&paperId={}",
+        url_encode(&exam_id),
+        url_encode(&paper_id)
+    );
+    let r = zhixue_get(&path, &session, true)?;
+    let v = parse_json(&r.body)?;
+    if error_code(&v) != 0 {
+        return Err(zhixue_error_message(
+            &v,
+            "智学网未返回这场考试的小题分/答题卡（成绩可能还未发布）",
+        ));
+    }
+    let result = v.get("result").cloned().unwrap_or(Value::Null);
+
+    let mut sheet_images: Vec<String> = Vec::new();
+    if let Some(raw) = result.get("sheetImages") {
+        collect_image_urls(&parse_embedded_json(raw), &mut sheet_images);
+    }
+    let sheet_datas = result
+        .get("sheetDatas")
+        .map(parse_embedded_json)
+        .unwrap_or(Value::Null);
+    let record = sheet_datas
+        .get("userAnswerRecordDTO")
+        .unwrap_or(&sheet_datas);
+
+    let detail_list: Vec<Value> = record
+        .get("answerRecordDetails")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| sheet_datas.as_array().cloned())
+        .or_else(|| result.get("answerRecordDetails").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+
+    let mut topics: Vec<Value> = Vec::new();
+    for (idx, item) in detail_list.iter().enumerate() {
+        if !item.is_object() {
+            continue;
+        }
+        let title = direct_string(item, &["dispTitle", "title", "topicNumber", "number"])
+            .unwrap_or_else(|| format!("第{}题", idx + 1));
+        let score = direct_f64(item, &["score", "userScore"]);
+        let full = direct_f64(item, &["standardScore", "fullScore"]);
+        let mut subs: Vec<Value> = Vec::new();
+        if let Some(sub_arr) = item.get("subTopics").and_then(Value::as_array) {
+            for (sub_idx, sub) in sub_arr.iter().enumerate() {
+                if !sub.is_object() {
+                    continue;
+                }
+                let sub_title = direct_string(
+                    sub,
+                    &["dispTitle", "title", "subTopicNumber", "topicNumber", "number"],
+                )
+                .unwrap_or_else(|| format!("({})", sub_idx + 1));
+                let sub_score = direct_f64(sub, &["score", "userScore"]);
+                let sub_full = direct_f64(sub, &["standardScore", "fullScore"]);
+                subs.push(json!({
+                    "title": sub_title,
+                    "score": sub_score.map(num_json).unwrap_or(Value::Null),
+                    "standardScore": sub_full.map(num_json).unwrap_or(Value::Null),
+                }));
+            }
+        }
+        topics.push(json!({
+            "title": title,
+            "score": score.map(num_json).unwrap_or(Value::Null),
+            "standardScore": full.map(num_json).unwrap_or(Value::Null),
+            "subTopics": subs,
+        }));
+    }
+
+    let mut total_score = direct_f64(record, &["totalScore", "userScore", "score"]);
+    let mut standard_score = direct_f64(record, &["standardScore", "fullScore"]);
+    if total_score.is_none() && !topics.is_empty() {
+        let mut sum = 0.0;
+        let mut any = false;
+        for t in &topics {
+            if let Some(s) = t.get("score").and_then(Value::as_f64) {
+                sum += s;
+                any = true;
+            }
+        }
+        if any {
+            total_score = Some(sum);
+        }
+    }
+    if standard_score.is_none() && !topics.is_empty() {
+        let mut sum = 0.0;
+        let mut all = true;
+        for t in &topics {
+            match t.get("standardScore").and_then(Value::as_f64) {
+                Some(s) => sum += s,
+                None => {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        if all {
+            standard_score = Some(sum);
+        }
+    }
+
+    with_state(|s| {
+        s.last_action = format!("checksheet（{} 题 / {} 页）", topics.len(), sheet_images.len());
+        if !sheet_images.is_empty() {
+            let title = if !subject_name.is_empty() {
+                subject_name.clone()
+            } else if !exam_name.is_empty() {
+                exam_name.clone()
+            } else {
+                "答题卡".to_string()
+            };
+            s.sheet_title = title;
+            s.sheet_images = sheet_images.clone();
+        }
+    });
+    render_current();
+
+    Ok(json!({
+        "topics": topics,
+        "sheetImages": sheet_images,
+        "totalScore": total_score.map(num_json).unwrap_or(Value::Null),
+        "standardScore": standard_score.map(num_json).unwrap_or(Value::Null),
+    }))
+}
+
+fn api_errorbook(payload: &Value) -> Result<Value, String> {
+    let exam_id = payload_id(payload, "examId")?;
+    let paper_id = payload_id(payload, "paperId")?;
+
+    let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
+    })?;
+    ensure_xtoken(&mut session)?;
+    let path = format!(
+        "/zhixuebao/report/paper/getLostTopicAndAnalysis?examId={}&paperId={}",
+        url_encode(&exam_id),
+        url_encode(&paper_id)
+    );
+    let r = zhixue_get(&path, &session, true)?;
+    let v = parse_json(&r.body)?;
+    let code = error_code(&v);
+    let info = v
+        .get("errorInfo")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if code == 40217 || info.contains("未收集到") {
+        with_state(|s| {
+            s.last_action = "errorbook（暂无错题信息）".into();
+        });
+        render_current();
+        return Ok(json!({
+            "topics": [],
+            "notice": if info.is_empty() { "这场考试暂无错题信息".to_string() } else { info },
+        }));
+    }
+    if code != 0 {
+        return Err(zhixue_error_message(&v, "获取 AI 错题本失败"));
+    }
+
+    let result = v.get("result").cloned().unwrap_or(Value::Null);
+    let topic_list = result
+        .pointer("/wrongTopicAnalysis/topicList")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| result.get("topicList").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+
+    let mut topics: Vec<Value> = Vec::new();
+    for (idx, item) in topic_list.iter().enumerate() {
+        if !item.is_object() {
+            continue;
+        }
+        let title =
+            direct_string(item, &["disTitleNumber", "titleNumber", "topicNumber", "number"])
+                .unwrap_or_else(|| format!("第{}题", idx + 1));
+        let content_html = direct_string(item, &["contentHtml", "content"]).unwrap_or_default();
+        let content = html_to_text(&content_html);
+        let answer_html = direct_string(item, &["answerHtml"]).unwrap_or_default();
+        let mut answer = html_to_text(&answer_html);
+        let standard_answer =
+            direct_string(item, &["standardAnswer"]).unwrap_or_default();
+        let mut answer_url = normalize_img_url(&standard_answer);
+        if answer.is_empty() && answer_url.is_empty() && !standard_answer.is_empty() {
+            answer = html_to_text(&standard_answer);
+        }
+        let analysis_html = direct_string(item, &["analysisHtml", "analysis"]).unwrap_or_default();
+        let analysis = html_to_text(&analysis_html);
+        let topic_img_url = normalize_img_url(
+            &direct_string(item, &["topicImgUrl", "topicImg"]).unwrap_or_default(),
+        );
+        let analysis_img_url = normalize_img_url(
+            &direct_string(item, &["topicAnalysisImgUrl", "analysisImgUrl"]).unwrap_or_default(),
+        );
+        let mut answer_images: Vec<String> = Vec::new();
+        if let Some(raw) = item.get("imageAnswer") {
+            collect_image_urls(&parse_embedded_json(raw), &mut answer_images);
+        }
+        if answer_url.is_empty() && answer_images.len() == 1 {
+            answer_url = answer_images[0].clone();
+        }
+        let score = direct_f64(item, &["score", "userScore"]);
+        let full = direct_f64(item, &["standardScore", "fullScore"]);
+        let is_correct = direct_bool(item, &["beCorrect", "isCorrect"]);
+        topics.push(json!({
+            "title": title,
+            "score": score.map(num_json).unwrap_or(Value::Null),
+            "standardScore": full.map(num_json).unwrap_or(Value::Null),
+            "content": content,
+            "answer": answer,
+            "analysis": analysis,
+            "answerUrl": answer_url,
+            "answerImages": answer_images,
+            "topicImgUrl": topic_img_url,
+            "analysisImgUrl": analysis_img_url,
+            "isCorrect": is_correct.unwrap_or(false),
+            "paperName": direct_string(item, &["paperName", "topicSourcePaperName"]).unwrap_or_default(),
+            "subjectName": direct_string(item, &["subjectName"]).unwrap_or_default(),
+            "difficulty": direct_f64(item, &["difficultyValue", "difficulty"]).map(num_json).unwrap_or(Value::Null),
+            "classScoreRate": direct_f64(item, &["classScoreRate"]).map(num_json).unwrap_or(Value::Null),
+        }));
+    }
+
+    with_state(|s| {
+        s.last_action = format!("errorbook（{} 题）", topics.len());
+    });
+    render_current();
+    Ok(json!({ "topics": topics }))
+}
+
+fn normalize_ms(value: Option<f64>) -> Value {
+    match value {
+        Some(v) if v > 0.0 => {
+            let ms = if v < 1_000_000_000_000.0 {
+                (v * 1000.0).round()
+            } else {
+                v.round()
+            };
+            json!(ms as u64)
+        }
+        _ => Value::Null,
+    }
+}
+
+fn homework_item_to_json(item: &Value, completed: bool) -> Option<Value> {
+    if !item.is_object() {
+        return None;
+    }
+    let id = direct_string(item, &["hwId", "id", "stuHwId"]).unwrap_or_default();
+    let title =
+        direct_string(item, &["hwTitle", "title", "name"]).unwrap_or_else(|| "未命名作业".into());
+    if id.is_empty() && title.is_empty() {
+        return None;
+    }
+    let type_dto = item
+        .get("homeWorkTypeDTO")
+        .or_else(|| item.get("homeworkTypeDTO"))
+        .or_else(|| item.get("typeDTO"));
+    let type_name = type_dto
+        .and_then(|t| direct_string(t, &["typeName", "name"]))
+        .or_else(|| direct_string(item, &["homeworkTypeName", "typeName"]))
+        .unwrap_or_else(|| "作业".into());
+    let type_code = type_dto
+        .and_then(|t| direct_string(t, &["typeCode", "code"]))
+        .or_else(|| direct_string(item, &["homeworkTypeCode", "typeCode"]))
+        .unwrap_or_default();
+    let subject = direct_string(item, &["subjectName", "courseName", "subject"]).or_else(|| {
+        item.get("subject")
+            .and_then(|s| direct_string(s, &["name", "subjectName"]))
+    });
+    Some(json!({
+        "id": id,
+        "title": title,
+        "typeName": type_name,
+        "typeCode": type_code,
+        "subject": subject.unwrap_or_default(),
+        "beginTime": normalize_ms(direct_f64(item, &["beginTime", "startTime"])),
+        "endTime": normalize_ms(direct_f64(item, &["endTime", "deadline", "expireTime"])),
+        "createTime": normalize_ms(direct_f64(item, &["createTime"])),
+        "allowMakeup": direct_bool(item, &["isAllowMakeup", "allowMakeup"]).unwrap_or(false),
+        "classId": direct_string(item, &["classId"]).unwrap_or_default(),
+        "stuHwId": direct_string(item, &["stuHwId"]).unwrap_or_default(),
+        "completed": completed,
+    }))
+}
+
+fn fetch_homework_page(session: &Session, completed: bool, page_index: u32) -> Result<Vec<Value>, String> {
+    let url = format!(
+        "https://mhw.zhixue.com/homework_middle_service/stuapp/getStudentHomeWorkList?pageIndex={}&completeStatus={}&pageSize=30&subjectCode=-1&token={}&createTime=0",
+        page_index,
+        if completed { 1 } else { 0 },
+        url_encode(&session.xtoken)
+    );
+    let r = zhixue_get_abs(&url, session, true, "https://mhw.zhixue.com/")?;
+    let v = parse_json(&r.body).map_err(|_| "在线作业接口返回异常（可能尚未开放或登录已失效）".to_string())?;
+    if error_code(&v) != 0 {
+        return Err(zhixue_error_message(&v, "获取在线作业失败"));
+    }
+    let result = v.get("result").cloned().unwrap_or(Value::Null);
+    let list = result
+        .get("list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(list
+        .iter()
+        .filter_map(|item| homework_item_to_json(item, completed))
+        .collect())
+}
+
+fn fetch_homework_list(session: &Session, completed: bool) -> Result<Vec<Value>, String> {
+    let first = fetch_homework_page(session, completed, 1)?;
+    if !first.is_empty() {
+        return Ok(first);
+    }
+    // 参考实现里 pageIndex 写的是 2；空列表时再试一次第 2 页口径，兼容两种分页起点。
+    match fetch_homework_page(session, completed, 2) {
+        Ok(second) => Ok(second),
+        Err(_) => Ok(first),
+    }
+}
+
+fn api_homeworks() -> Result<Value, String> {
+    let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
+    })?;
+    ensure_xtoken(&mut session)?;
+    let pending = fetch_homework_list(&session, false)?;
+    let completed = fetch_homework_list(&session, true).unwrap_or_default();
+    with_state(|s| {
+        s.last_action = format!("homeworks（{} 未完成 / {} 已完成）", pending.len(), completed.len());
+    });
+    render_current();
+    Ok(json!({
+        "pending": pending,
+        "completed": completed,
+        "fetchedAt": now_ms() as u64,
+    }))
+}
+
 // ---------------------------------------------------------------- 消息分发
 
 async fn send_response(addr: &str, id: &str, outcome: Result<Value, String>) {
@@ -1232,6 +2514,9 @@ async fn process_message(raw: &str) -> Result<(), String> {
         "status" => api_status(),
         "exams" => api_exams(),
         "report" => api_report(&payload),
+        "checksheet" => api_checksheet(&payload),
+        "errorbook" => api_errorbook(&payload),
+        "homeworks" => api_homeworks(),
         _ => Err(format!("未知 action：{action}")),
     };
     if let Err(err) = &outcome {
@@ -1287,39 +2572,6 @@ impl LifecycleGuest for Plugin {
 
 // ---------------------------------------------------------------- 控制台界面事件
 
-async fn ui_read_clipboard() {
-    match clipboard::read_text().await {
-        Ok(text) => {
-            let trimmed = text.trim().to_string();
-            if trimmed.is_empty() {
-                set_notice(false, "剪贴板是空的：请先在浏览器里复制 Cookie");
-                render_current();
-                return;
-            }
-            with_state(|s| s.cookie_input = trimmed.clone());
-            match api_login(&json!({ "cookie": trimmed })) {
-                Ok(_) => {}
-                Err(e) => {
-                    set_notice(false, e);
-                    render_current();
-                }
-            }
-        }
-        Err(_) => {
-            set_notice(false, "读取剪贴板失败：请手动粘贴到输入框后点「导入并登录」");
-            render_current();
-        }
-    }
-}
-
-async fn ui_import() {
-    let cookie = with_state(|s| s.cookie_input.clone());
-    if let Err(e) = api_login(&json!({ "cookie": cookie })) {
-        set_notice(false, e);
-        render_current();
-    }
-}
-
 async fn ui_launch_app() {
     let addr = with_state(|s| s.selected_device.clone());
     let Some(addr) = addr else {
@@ -1337,7 +2589,7 @@ async fn ui_launch_app() {
             } else {
                 set_notice(
                     false,
-                    "手环上还没有安装「腕上智学网」快应用：请先在 AstroBox 的应用管理里安装 dist/腕上智学网.build.rpk",
+                    "手环上还没有安装「腕上智学网」快应用：请先在 AstroBox 的应用管理里安装 dist/腕上智学网.rpk",
                 );
             }
         }
@@ -1349,39 +2601,58 @@ async fn ui_launch_app() {
 async fn handle_ui_event(event_id: &str, payload_raw: &str) {
     let payload: UiPayload = serde_json::from_str(payload_raw).unwrap_or_default();
     match event_id {
-        EVT_COOKIE_INPUT => {
+        EVT_ACCOUNT_INPUT => {
             let value = payload.value.unwrap_or_default();
-            with_state(|s| s.cookie_input = value);
+            with_state(|s| s.account_input = value);
         }
-        EVT_CLIPBOARD => {
-            ui_read_clipboard().await;
+        EVT_PASSWORD_INPUT => {
+            let value = payload.value.unwrap_or_default();
+            with_state(|s| s.password_input = value);
         }
-        EVT_IMPORT => {
-            ui_import().await;
+        EVT_CAPTCHA_INPUT => {
+            let value = payload.value.unwrap_or_default();
+            with_state(|s| s.captcha_input = value);
         }
-        EVT_LOGOUT => {
-            let _ = api_logout();
-        }
-        EVT_REFRESH => {
-            match refresh_devices(true).await {
-                Ok(_) => {
-                    let (n, r) = with_state(|s| (s.device_count, s.registered_count));
-                    set_notice(
-                        true,
-                        format!("已刷新：{n} 台设备在线，已重新注册 {r} 个手环通道"),
-                    );
-                }
+        EVT_REFRESH_CAPTCHA => {
+            match refresh_captcha_inner() {
+                Ok(()) => with_state(|s| s.notice = None),
                 Err(e) => set_notice(false, e),
             }
             render_current();
         }
-        EVT_OPEN_LOGIN_PAGE => {
-            dialog::open_url(ZHIXUE_LOGIN_PAGE);
-            set_notice(
-                true,
-                "已在浏览器打开智学网登录页：登录后复制 Cookie 回到这里导入",
-            );
-            render_current();
+        EVT_PASSWORD_LOGIN => {
+            let (account, password, captcha_code, captcha_id, captcha_cookie, device_id) = with_state(|s| {
+                (
+                    s.account_input.clone(),
+                    s.password_input.clone(),
+                    s.captcha_input.clone(),
+                    s.captcha_id.clone(),
+                    s.captcha_cookie.clone(),
+                    s.device_id.clone(),
+                )
+            });
+            let submitted_server = !account.trim().is_empty()
+                && !password.is_empty()
+                && !captcha_code.trim().is_empty()
+                && !captcha_id.is_empty()
+                && !captcha_cookie.is_empty();
+            if let Err(e) = api_login_password(&json!({
+                "account": account,
+                "password": password,
+                "captchaCode": captcha_code,
+                "captchaId": captcha_id,
+                "captchaCookie": captcha_cookie,
+                "deviceId": device_id,
+            })) {
+                set_notice(false, e);
+                if submitted_server {
+                    let _ = refresh_captcha_inner();
+                }
+                render_current();
+            }
+        }
+        EVT_LOGOUT => {
+            let _ = api_logout();
         }
         EVT_LAUNCH_APP => {
             ui_launch_app().await;
@@ -1434,6 +2705,18 @@ impl EventGuest for Plugin {
     fn on_ui_render(element_id: String) -> astrobox_ng_wit::FutureReader<()> {
         let (writer, reader) = astrobox_ng_wit::wit_future::new::<()>(|| ());
         with_state(|s| s.element_id = Some(element_id));
+        // 取实际渲染区尺寸，让白色页面铺满整页而不是缩成内容高度的一小块。
+        let size = astrobox_ng_wit::block_on(std::future::IntoFuture::into_future(
+            ui_v3::get_render_size(),
+        ));
+        with_state(|s| {
+            if size.width > 0 {
+                s.render_width = size.width;
+            }
+            if size.height > 0 {
+                s.render_height = size.height;
+            }
+        });
         render_current();
         let res = astrobox_ng_wit::block_on(refresh_devices(false));
         if let Err(err) = res {

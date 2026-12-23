@@ -1,0 +1,472 @@
+<template>
+  <stack class="root">
+    <scroll class="page-scroll" scroll-y="true" bounces="true">
+      <div class="content">
+        <div class="topbar">
+          <div class="back-btn" @click="goBack">
+            <text class="back-glyph">‹</text>
+          </div>
+          <text class="top-title">{{tab === 'sheet' ? '答题卡' : '小题分'}}</text>
+        </div>
+
+        <div class="subject-head">
+          <text class="subject-name">{{subjectName}}</text>
+          <text class="subject-exam">{{examName}}</text>
+        </div>
+
+        <div class="tabs">
+          <div class="tab {{tab === 'score' ? 'tab-on' : ''}}" @click="switchTab('score')">
+            <text class="tab-txt {{tab === 'score' ? 'tab-txt-on' : ''}}">小题分</text>
+          </div>
+          <div class="tab {{tab === 'sheet' ? 'tab-on' : ''}}" @click="switchTab('sheet')">
+            <text class="tab-txt {{tab === 'sheet' ? 'tab-txt-on' : ''}}">答题卡</text>
+          </div>
+        </div>
+
+        <div if="{{loading}}" class="hint-box">
+          <text class="hint-text">正在加载{{tab === 'sheet' ? '答题卡' : '小题分'}}…</text>
+        </div>
+        <div elif="{{errorText && !hasData}}" class="hint-box" @click="retry">
+          <text class="hint-text err-text">{{errorText}}</text>
+          <text class="hint-action">点击重试</text>
+        </div>
+        <div elif="{{tab === 'score'}}" class="sheet-body">
+          <div if="{{summaryText}}" class="summary-card">
+            <text class="summary-label">学科得分</text>
+            <text class="summary-value">{{summaryText}}</text>
+          </div>
+          <div if="{{topics.length === 0}}" class="hint-box">
+            <text class="hint-text">暂无小题分（成绩可能还未发布）</text>
+          </div>
+          <div for="{{t in topics}}" tid="key" class="topic-card">
+            <div class="topic-head">
+              <text class="topic-title">{{t.title}}</text>
+              <text class="topic-score">{{t.scoreText}}</text>
+              <text if="{{t.hasFull}}" class="topic-full">/ {{t.fullText}}</text>
+            </div>
+            <div if="{{t.subs.length > 0}}" class="sub-list">
+              <div for="{{s in t.subs}}" tid="key" class="sub-row">
+                <text class="sub-title">{{s.title}}</text>
+                <text class="sub-score">{{s.scoreText}}</text>
+                <text if="{{s.hasFull}}" class="sub-full">/ {{s.fullText}}</text>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div else class="sheet-body">
+          <div if="{{images.length === 0}}" class="hint-box">
+            <text class="hint-text">暂无答题卡图片（成绩可能还未发布）</text>
+          </div>
+          <div for="{{img in images}}" tid="url" class="sheet-card">
+            <text class="sheet-label">{{img.label}}</text>
+            <image class="sheet-img" src="{{img.url}}"></image>
+          </div>
+          <text if="{{images.length > 0}}" class="sheet-tip">图片加载不出来时，请在手机 AstroBox 插件「最近查看的答题卡」查看大图</text>
+        </div>
+
+        <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
+          <text class="demo-note-txt {{noteOk ? 'note-txt-ok' : ''}}">{{noteText}}</text>
+        </div>
+      </div>
+    </scroll>
+  </stack>
+</template>
+
+<script>
+import router from '@system.router';
+
+export default {
+  protected: {
+    examId: '',
+    paperId: '',
+    subjectName: '',
+    examName: '',
+    mode: 'score',
+  },
+  private: {
+    tab: 'score',
+    loading: true,
+    errorText: '',
+    hasData: false,
+    topics: [],
+    images: [],
+    summaryText: '',
+    noteText: '',
+    noteOk: false,
+  },
+  async onInit() {
+    this.tab = this.mode === 'sheet' ? 'sheet' : 'score';
+    this.service = this.$app.$def.getService();
+    await this.load();
+  },
+  async load() {
+    this.errorText = '';
+    const st = this.service.getState();
+    if (st.mode === 'guest') {
+      this.errorText = '请先登录学生账户';
+      this.loading = false;
+      return;
+    }
+    const cached = st.mode === 'online' ? this.service.getCachedChecksheet(this.examId, this.paperId) : null;
+    if (cached) {
+      this.apply(cached);
+      this.loading = false;
+      this.refreshInBackground();
+      return;
+    }
+    this.loading = true;
+    try {
+      const data = await this.service.getChecksheet(
+        this.examId,
+        this.paperId,
+        { subjectName: this.subjectName, examName: this.examName },
+        true
+      );
+      this._fresh = true;
+      this._failed = false;
+      this.apply(data);
+    } catch (e) {
+      this.errorText = (e && e.message) || '加载失败，点击重试';
+    }
+    this.loading = false;
+    this.updateNote();
+  },
+  async refreshInBackground() {
+    try {
+      const data = await this.service.getChecksheet(
+        this.examId,
+        this.paperId,
+        { subjectName: this.subjectName, examName: this.examName },
+        true
+      );
+      if (data) {
+        this._fresh = true;
+        this._failed = false;
+        this.apply(data);
+      }
+    } catch (e) {
+      this._failed = true;
+      this.updateNote();
+    }
+  },
+  fmtScore(value) {
+    return typeof value === 'number' && isFinite(value) ? String(value) : '--';
+  },
+  fmtFull(value) {
+    return typeof value === 'number' && isFinite(value) ? String(value) : '';
+  },
+  apply(sheet) {
+    const src = sheet || {};
+    const topics = [];
+    const srcTopics = Array.isArray(src.topics) ? src.topics : [];
+    for (let i = 0; i < srcTopics.length; i++) {
+      const t = srcTopics[i];
+      const subs = [];
+      const rawSubs = Array.isArray(t.subTopics) ? t.subTopics : [];
+      for (let j = 0; j < rawSubs.length; j++) {
+        const s = rawSubs[j];
+        subs.push({
+          key: 's-' + i + '-' + j,
+          title: s.title,
+          scoreText: this.fmtScore(s.score),
+          fullText: this.fmtFull(s.standardScore),
+          hasFull: typeof s.standardScore === 'number' && isFinite(s.standardScore),
+        });
+      }
+      topics.push({
+        key: 't-' + i,
+        title: t.title,
+        scoreText: this.fmtScore(t.score),
+        fullText: this.fmtFull(t.standardScore),
+        hasFull: typeof t.standardScore === 'number' && isFinite(t.standardScore),
+        subs,
+      });
+    }
+    this.topics = topics;
+    const imgs = [];
+    const rawImgs = Array.isArray(src.sheetImages) ? src.sheetImages : [];
+    for (let i = 0; i < rawImgs.length; i++) {
+      if (!rawImgs[i]) continue;
+      imgs.push({ url: rawImgs[i], label: '第 ' + (i + 1) + ' 页' });
+    }
+    this.images = imgs;
+    if (typeof src.totalScore === 'number' && isFinite(src.totalScore)) {
+      const full =
+        typeof src.standardScore === 'number' && isFinite(src.standardScore)
+          ? ' / ' + src.standardScore
+          : '';
+      this.summaryText = String(src.totalScore) + full;
+    } else {
+      this.summaryText = '';
+    }
+    this.hasData = true;
+    this.errorText = '';
+    this.updateNote();
+  },
+  updateNote() {
+    const st = this.service.getState();
+    if (st.mode === 'demo') {
+      this.noteText = '演示数据 · 非真实成绩';
+      this.noteOk = false;
+      return;
+    }
+    if (st.mode !== 'online') {
+      this.noteText = '';
+      this.noteOk = false;
+      return;
+    }
+    if (this._fresh && !this._failed) {
+      this.noteText = '在线 · 来自智学网';
+      this.noteOk = true;
+    } else {
+      this.noteText = '离线 · 使用已缓存数据';
+      this.noteOk = false;
+    }
+  },
+  switchTab(next) {
+    this.tab = next === 'sheet' ? 'sheet' : 'score';
+  },
+  retry() {
+    this.hasData = false;
+    this.load();
+  },
+  goBack() {
+    router.back();
+  },
+};
+</script>
+
+<style>
+@import "../../common/app.css";
+
+.err-text {
+  color: #B23A3A;
+}
+.hint-action {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #078C7F;
+  font-weight: bold;
+  margin-top: 8px;
+}
+.subject-head {
+  width: 196px;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.subject-name {
+  font-size: 18px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #14343B;
+}
+.subject-exam {
+  width: 196px;
+  font-size: 11px;
+  line-height: 15px;
+  height: 15px;
+  color: #6E858A;
+  margin-top: 2px;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.tabs {
+  width: 196px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 18px;
+  background-color: #DDF3EF;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.tab {
+  flex: 1;
+  height: 30px;
+  border-radius: 15px;
+  align-items: center;
+  justify-content: center;
+}
+.tab-on {
+  background-color: #FFFFFF;
+}
+.tab-txt {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  color: #557B77;
+  font-weight: bold;
+}
+.tab-txt-on {
+  color: #0B6F66;
+}
+.sheet-body {
+  width: 196px;
+  flex-direction: column;
+  align-items: center;
+}
+.summary-card {
+  width: 196px;
+  padding: 9px 12px;
+  border-radius: 16px;
+  background-color: #F1FBF9;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #CBE9E4;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+.summary-label {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #4B7571;
+}
+.summary-value {
+  font-size: 18px;
+  line-height: 24px;
+  height: 24px;
+  font-weight: bold;
+  color: #0B5B55;
+}
+.topic-card {
+  width: 196px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
+  flex-direction: column;
+  margin-bottom: 6px;
+}
+.topic-head {
+  flex-direction: row;
+  align-items: center;
+}
+.topic-title {
+  flex: 1;
+  font-size: 15px;
+  line-height: 21px;
+  height: 21px;
+  font-weight: bold;
+  color: #14343B;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.topic-score {
+  flex-shrink: 0;
+  font-size: 17px;
+  line-height: 22px;
+  height: 22px;
+  font-weight: bold;
+  color: #0B5B55;
+}
+.topic-full {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #6E858A;
+  margin-left: 2px;
+}
+.sub-list {
+  width: 168px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top-width: 1px;
+  border-top-style: solid;
+  border-top-color: #E5F2EF;
+  flex-direction: column;
+}
+.sub-row {
+  width: 164px;
+  height: 25px;
+  flex-direction: row;
+  align-items: center;
+}
+.sub-title {
+  flex: 1;
+  font-size: 13px;
+  line-height: 19px;
+  height: 19px;
+  color: #45666C;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.sub-score {
+  flex-shrink: 0;
+  font-size: 15px;
+  line-height: 20px;
+  height: 20px;
+  font-weight: bold;
+  color: #0B6F66;
+}
+.sub-full {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: #7E9498;
+  margin-left: 2px;
+}
+.sheet-card {
+  width: 196px;
+  padding: 8px;
+  border-radius: 16px;
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
+  flex-direction: column;
+  margin-bottom: 7px;
+}
+.sheet-label {
+  width: 176px;
+  font-size: 11px;
+  line-height: 15px;
+  height: 15px;
+  color: #5E7B82;
+  margin-bottom: 5px;
+}
+.sheet-img {
+  width: 176px;
+  height: 250px;
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  object-fit: contain;
+}
+.sheet-tip {
+  width: 196px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #5E7B82;
+  text-align: center;
+  margin-top: 2px;
+  margin-bottom: 4px;
+}
+.demo-note {
+  margin-top: 6px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background-color: #FFF3D1;
+}
+.demo-note-txt {
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #986300;
+}
+.note-ok {
+  background-color: #DDF6F1;
+}
+.note-txt-ok {
+  color: #0B7F73;
+}
+</style>
