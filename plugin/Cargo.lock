@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "wrist-zhixue-plugin"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "astrobox-ng-wit",
  "md-5",

@@ -410,6 +410,25 @@ export function createZhixueService() {
                   typeof data.reports === 'object'
                 ) {
                   cache = data;
+                  // 旧版缓存里的报告没有 paperId；在线时置为待同步，让首页自动刷新一次。
+                  // 不直接清缓存，离线时旧成绩仍可查看，详情页会再按需补试卷 ID。
+                  let missingPaper = false;
+                  try {
+                    const rids = Object.keys(data.reports || {});
+                    for (let i = 0; i < rids.length && !missingPaper; i++) {
+                      const rep = data.reports[rids[i]];
+                      const subs = rep && Array.isArray(rep.subjects) ? rep.subjects : [];
+                      for (let j = 0; j < subs.length; j++) {
+                        if (subs[j] && !subs[j].paperId) {
+                          missingPaper = true;
+                          break;
+                        }
+                      }
+                    }
+                  } catch (e) {
+                    missingPaper = true;
+                  }
+                  if (missingPaper) cache = Object.assign({}, cache, { syncedAt: 0 });
                 }
               } catch (e) {
                 // 缓存损坏时忽略
@@ -895,6 +914,108 @@ export function createZhixueService() {
     return trend;
   }
 
+  /**
+   * 确保某科有试卷 ID（paperId）：
+   *   - 旧缓存里没有 paperId 时，先走插件 papers（getExamData）补取；
+   *   - 老版本插件不支持 papers 时，退回强制刷新整场报告。
+   * 成功后会同时写回内存里的 subject 对象和离线报告缓存。
+   */
+  async function ensureSubjectPaper(examId, subject) {
+    const id = String(examId || '');
+    const sub = subject || {};
+    if (sub.paperId) return String(sub.paperId);
+    if (state.mode === 'demo') {
+      const demo = DEMO_REPORTS[id];
+      if (!demo) return '';
+      const list = Array.isArray(demo.subjects) ? demo.subjects : [];
+      const hit = list.find((s) => s && s.name === sub.name);
+      if (hit) {
+        const demoPid = 'demo-' + id + '-' + String(hit.name);
+        sub.paperId = demoPid;
+        return demoPid;
+      }
+      return '';
+    }
+    if (state.mode === 'guest') throw new Error('请先登录学生账户');
+    if (!state.pluginOnline) return '';
+
+    const name = sub.name ? String(sub.name) : '';
+    const code = sub.subjectCode ? String(sub.subjectCode) : '';
+
+    // 1) 新插件：直接按考试查询各科 topicSetId
+    try {
+      const res = await client.request('papers', { examId: id }, 20000);
+      const list = res && Array.isArray(res.subjects) ? res.subjects : [];
+      let hit = null;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i] || {};
+        if (code && String(p.subjectCode || '') === code) {
+          hit = p;
+          break;
+        }
+      }
+      if (!hit && name) {
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i] || {};
+          if (String(p.name || p.subjectName || '') === name) {
+            hit = p;
+            break;
+          }
+        }
+      }
+      if (hit && hit.paperId) {
+        const pid = String(hit.paperId);
+        sub.paperId = pid;
+        if (!sub.subjectCode && (hit.subjectCode || hit.subjectCode === 0)) {
+          sub.subjectCode = String(hit.subjectCode);
+        }
+        if (cache && cache.reports && cache.reports[id]) {
+          const rep = cache.reports[id];
+          const subs = Array.isArray(rep.subjects) ? rep.subjects : [];
+          let touched = false;
+          const nextSubs = subs.map((s) => {
+            if (!s) return s;
+            const same = s === sub || (code && s.subjectCode && String(s.subjectCode) === code) || (name && s.name === name);
+            if (same && !s.paperId) {
+              touched = true;
+              return Object.assign({}, s, { paperId: pid, subjectCode: s.subjectCode || sub.subjectCode || '' });
+            }
+            return s;
+          });
+          if (touched) {
+            cache = Object.assign({}, cache, {
+              reports: Object.assign({}, cache.reports, {
+                [id]: Object.assign({}, rep, { subjects: nextSubs }),
+              }),
+            });
+            await saveCache();
+          }
+        }
+        return pid;
+      }
+    } catch (e) {
+      // 插件版本较旧 / 接口偶发失败，继续走整场报告刷新兜底
+    }
+
+    // 2) 兜底：强制刷新整场报告，看新返回里是否带上了 paperId
+    try {
+      const fresh = await getReport(id, true);
+      const subs = fresh && Array.isArray(fresh.subjects) ? fresh.subjects : [];
+      let hit = null;
+      if (code) {
+        hit = subs.find((s) => s && s.subjectCode && String(s.subjectCode) === code) || null;
+      }
+      if (!hit && name) hit = subs.find((s) => s && s.name === name) || null;
+      if (hit && hit.paperId) {
+        sub.paperId = String(hit.paperId);
+        return sub.paperId;
+      }
+    } catch (e2) {
+      // 离线或接口失败时保持空，由页面提示
+    }
+    return '';
+  }
+
   function getCachedChecksheet(examId, paperId) {
     if (!cache || !cache.checksheets) return null;
     const key = String(examId) + '|' + String(paperId);
@@ -903,7 +1024,7 @@ export function createZhixueService() {
 
   async function getChecksheet(examId, paperId, meta, force) {
     const id = String(examId || '');
-    const pid = String(paperId || '');
+    let pid = String(paperId || '');
     const m = meta || {};
     if (state.mode === 'guest') throw new Error('请先登录学生账户');
     if (state.mode === 'demo') {
@@ -912,6 +1033,13 @@ export function createZhixueService() {
         paperId: pid,
         subjectName: m.subjectName,
         examName: m.examName,
+      });
+    }
+    if (!pid) {
+      pid = await ensureSubjectPaper(id, {
+        name: m.subjectName || '',
+        subjectCode: m.subjectCode || '',
+        paperId: '',
       });
     }
     if (!pid) throw new Error('缺少试卷信息，请先回到首页同步这场考试的报告');
@@ -954,7 +1082,7 @@ export function createZhixueService() {
 
   async function getErrorbook(examId, paperId, meta, force) {
     const id = String(examId || '');
-    const pid = String(paperId || '');
+    let pid = String(paperId || '');
     const m = meta || {};
     if (state.mode === 'guest') throw new Error('请先登录学生账户');
     if (state.mode === 'demo') {
@@ -963,6 +1091,13 @@ export function createZhixueService() {
         paperId: pid,
         subjectName: m.subjectName,
         examName: m.examName,
+      });
+    }
+    if (!pid) {
+      pid = await ensureSubjectPaper(id, {
+        name: m.subjectName || '',
+        subjectCode: m.subjectCode || '',
+        paperId: '',
       });
     }
     if (!pid) throw new Error('缺少试卷信息，请先回到首页同步这场考试的报告');
@@ -1033,6 +1168,7 @@ export function createZhixueService() {
     getCachedReport,
     getReport,
     getTrend,
+    ensureSubjectPaper,
     getCachedChecksheet,
     getChecksheet,
     getCachedErrorbook,

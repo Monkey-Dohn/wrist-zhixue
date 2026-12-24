@@ -20,6 +20,7 @@
 //!                             subjects: [ { name, paperId, subjectCode, score, standardScore, grade } ] } }
 //!   checksheet -> { examId, paperId, subjectName? } -> { topics, sheetImages, ... }
 //!   errorbook  -> { examId, paperId, subjectName? } -> { topics, notice? }
+//!   papers     -> { examId } -> { subjects: [ { name, paperId, subjectCode } ] }
 //!   homeworks  -> {} -> { pending: [...], completed: [...], fetchedAt }
 //!
 //! 登录方式：插件控制台直接输入智学网账号密码，通过网页登录接口 + SSO 换到
@@ -46,7 +47,7 @@ use waki::{Client as HttpClient, Method as HttpMethod};
 /// 手环端快应用的包名（与 src/manifest.json 的 package 一致）
 const PACKAGE_NAME: &str = "com.wrist.zhixue";
 const PROTOCOL_VERSION: u64 = 1;
-const PLUGIN_VERSION: &str = "0.3.9";
+const PLUGIN_VERSION: &str = "0.3.10";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// 智学网 Web 端固定的盐值：authtoken = md5(guid + timestamp + SALT)
 const AUTH_SALT: &str = "iflytek!@#123student";
@@ -1558,6 +1559,13 @@ fn zhixue_get_abs(
     if with_xtoken && !session.xtoken.is_empty() {
         req = req.header("XToken", &session.xtoken);
     }
+    // 作业服务（mhw.zhixue.com）除了 token 参数外，还会校验学生端应用头。
+    if url.contains("mhw.zhixue.com") && !session.xtoken.is_empty() {
+        req = req
+            .header("appName", "com.zhixue.student")
+            .header("sucOriginAppKey", "zhixue_student")
+            .header("sucUserToken", &session.xtoken);
+    }
     let resp = req.send().map_err(|e| format!("网络请求失败：{e}"))?;
     let status = resp.status_code();
     let bytes = resp.body().map_err(|e| format!("读取响应失败：{e}"))?;
@@ -1913,6 +1921,124 @@ fn api_exams() -> Result<Value, String> {
     Ok(json!({ "exams": exams, "student": student }))
 }
 
+/// 通过 getExamData 取各科试卷 ID（topicSetId），用于补全旧报告或兼容
+/// getReportMain 未直接返回 paperId 的账号。
+fn fetch_exam_papers(session: &Session, exam_id: &str) -> Result<Vec<Value>, String> {
+    let path = format!(
+        "/zhixuebao/report/exam/getExamData?examId={}",
+        url_encode(exam_id)
+    );
+    let r = zhixue_get(&path, session, true)?;
+    let v = parse_json(&r.body)?;
+    if error_code(&v) != 0 {
+        return Err(zhixue_error_message(&v, "获取考试试卷信息失败"));
+    }
+    let result = v.get("result").cloned().unwrap_or(Value::Null);
+    let list = result
+        .get("subjects")
+        .and_then(Value::as_array)
+        .or_else(|| result.get("subjectList").and_then(Value::as_array))
+        .or_else(|| result.get("list").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for item in &list {
+        if !item.is_object() {
+            continue;
+        }
+        let paper_id =
+            direct_string(item, &["topicSetId", "paperId", "paperSetId"]).unwrap_or_default();
+        if paper_id.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "name": direct_string(item, &["subjectName", "paperName", "name"]).unwrap_or_default(),
+            "subjectCode": direct_string(item, &["subjectCode", "courseCode"]).unwrap_or_default(),
+            "paperId": paper_id,
+        }));
+    }
+    Ok(out)
+}
+
+fn fill_subject_papers(session: &Session, exam_id: &str, subjects: &mut [Value]) {
+    let missing = subjects.iter().any(|s| {
+        s.get("paperId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    });
+    if !missing {
+        return;
+    }
+    let papers = match fetch_exam_papers(session, exam_id) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    for subject in subjects.iter_mut() {
+        let has_paper = !subject
+            .get("paperId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty();
+        if has_paper {
+            continue;
+        }
+        let name = subject
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let code = subject
+            .get("subjectCode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let found = papers.iter().find(|p| {
+            let pcode = p.get("subjectCode").and_then(Value::as_str).unwrap_or("");
+            !code.is_empty() && pcode == code
+        }).or_else(|| {
+            papers.iter().find(|p| {
+                let pname = p.get("name").and_then(Value::as_str).unwrap_or("");
+                !name.is_empty() && pname == name
+            })
+        });
+        if let Some(paper) = found {
+            if let Some(obj) = subject.as_object_mut() {
+                obj.insert(
+                    "paperId".into(),
+                    paper.get("paperId").cloned().unwrap_or(Value::Null),
+                );
+                let has_code = !obj
+                    .get("subjectCode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .is_empty();
+                if !has_code {
+                    if let Some(c) = paper.get("subjectCode").cloned() {
+                        obj.insert("subjectCode".into(), c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn api_papers(payload: &Value) -> Result<Value, String> {
+    let exam_id = payload_id(payload, "examId")?;
+    let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
+        "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
+    })?;
+    ensure_xtoken(&mut session)?;
+    let subjects = fetch_exam_papers(&session, &exam_id)?;
+    with_state(|s| {
+        s.last_action = format!("papers（{} 科）", subjects.len());
+    });
+    render_current();
+    Ok(json!({ "subjects": subjects }))
+}
+
 fn api_report(payload: &Value) -> Result<Value, String> {
     let exam_id = payload
         .get("examId")
@@ -1984,6 +2110,9 @@ fn api_report(payload: &Value) -> Result<Value, String> {
             }));
         }
     }
+
+    // 个别账号的 getReportMain 不直接给 paperId，用 getExamData 的 topicSetId 补全
+    fill_subject_papers(&session, &exam_id, &mut subjects);
 
     // 总分
     let mut total_score: Option<f64> = None;
@@ -2386,17 +2515,52 @@ fn homework_item_to_json(item: &Value, completed: bool) -> Option<Value> {
     }))
 }
 
+fn mhw_code(v: &Value) -> i64 {
+    let raw = v.get("code").or_else(|| v.get("errorCode"));
+    match raw {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(-1),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(-1),
+        _ => 0,
+    }
+}
+
 fn fetch_homework_page(session: &Session, completed: bool, page_index: u32) -> Result<Vec<Value>, String> {
+    // 新版学生端作业接口：pageIndex 从 2 起，createTime 传当前毫秒时间戳，
+    // 成功响应为 {"code":200,"info":"操作成功","result":{...}}。
     let url = format!(
-        "https://mhw.zhixue.com/homework_middle_service/stuapp/getStudentHomeWorkList?pageIndex={}&completeStatus={}&pageSize=30&subjectCode=-1&token={}&createTime=0",
+        "https://mhw.zhixue.com/homework_middle_service/stuapp/getStudentHomeWorkList?pageIndex={}&completeStatus={}&pageSize=30&subjectCode=-1&token={}&createTime={}",
         page_index,
         if completed { 1 } else { 0 },
-        url_encode(&session.xtoken)
+        url_encode(&session.xtoken),
+        now_ms()
     );
     let r = zhixue_get_abs(&url, session, true, "https://mhw.zhixue.com/")?;
     let v = parse_json(&r.body).map_err(|_| "在线作业接口返回异常（可能尚未开放或登录已失效）".to_string())?;
-    if error_code(&v) != 0 {
-        return Err(zhixue_error_message(&v, "获取在线作业失败"));
+    let code = mhw_code(&v);
+    if code != 0 && code != 200 {
+        let info = v
+            .get("info")
+            .or_else(|| v.get("errorInfo"))
+            .or_else(|| v.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let looks_unauthed = code == 3001
+            || code == 3002
+            || code == 401
+            || info.contains("token")
+            || info.contains("登录");
+        if looks_unauthed {
+            return Err(format!(
+                "智学网登录已失效（{}），请在 AstroBox 的「腕上智学网助手」重新登录",
+                if info.is_empty() { "token 过期" } else { info.as_str() }
+            ));
+        }
+        return Err(format!(
+            "获取在线作业失败（{}）",
+            if info.is_empty() { format!("错误码 {code}") } else { info }
+        ));
     }
     let result = v.get("result").cloned().unwrap_or(Value::Null);
     let list = result
@@ -2411,15 +2575,7 @@ fn fetch_homework_page(session: &Session, completed: bool, page_index: u32) -> R
 }
 
 fn fetch_homework_list(session: &Session, completed: bool) -> Result<Vec<Value>, String> {
-    let first = fetch_homework_page(session, completed, 1)?;
-    if !first.is_empty() {
-        return Ok(first);
-    }
-    // 参考实现里 pageIndex 写的是 2；空列表时再试一次第 2 页口径，兼容两种分页起点。
-    match fetch_homework_page(session, completed, 2) {
-        Ok(second) => Ok(second),
-        Err(_) => Ok(first),
-    }
+    fetch_homework_page(session, completed, 2)
 }
 
 fn api_homeworks() -> Result<Value, String> {
@@ -2514,6 +2670,7 @@ async fn process_message(raw: &str) -> Result<(), String> {
         "status" => api_status(),
         "exams" => api_exams(),
         "report" => api_report(&payload),
+        "papers" => api_papers(&payload),
         "checksheet" => api_checksheet(&payload),
         "errorbook" => api_errorbook(&payload),
         "homeworks" => api_homeworks(),

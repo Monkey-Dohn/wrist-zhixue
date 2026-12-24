@@ -79,7 +79,7 @@ AI 错题本和在线作业**（考试列表 → 考试报告：总分、排名�
    - 安装 [AstroBox](https://abox.run/)（实测 2.2.6）并让手环连上 AstroBox（真机）；
    - 安装配套插件：把 `plugin/dist/` 里的 `manifest.json`、`icon.png`、`wrist_zhixue_plugin.wasm`
      放进 AstroBox 的插件目录（电脑为 `%APPDATA%\moe.astralsight.astrobox\plugins\腕上智学网助手\`），
-     或直接把 `plugin/dist/WristZhixue-0.3.9.abp` 导入 AstroBox。
+     或直接把 `plugin/dist/WristZhixue-0.3.10.abp` 导入 AstroBox。
 2. **在插件里输入账号密码和图形验证码登录**
    - 打开 AstroBox 里「腕上智学网助手」插件页；
    - 在登录表单里输入智学网账号（手机号 / 准考证号 / 账号）、密码和图片上的图形验证码（看不清点「换一张」），点「登录并自动配置」；
@@ -197,7 +197,8 @@ AstroBox 插件 腕上智学网助手（WASM，WASI HTTP）
   - `GET /zhixuebao/report/exam/getReportMain?examId=` 考试报告（总分、各科 `paperList`，同时保留每科 `paperId` / `subjectCode` 用于定位试卷）
   - `GET /zhixuebao/report/checksheet/?examId=&paperId=` 小题分与答题卡（`sheetDatas` 小题分、`sheetImages` 原卷图片）
   - `GET /zhixuebao/report/paper/getLostTopicAndAnalysis?examId=&paperId=` AI 错题本（`wrongTopicAnalysis.topicList`；未收集到试题时返回空列表与提示）
-  - `GET https://mhw.zhixue.com/homework_middle_service/stuapp/getStudentHomeWorkList?...` 在线作业（未完成 / 已完成列表；参数来自公开参考实现，真实环境未验证）
+  - `GET https://mhw.zhixue.com/homework_middle_service/stuapp/getStudentHomeWorkList?...` 在线作业（未完成 / 已完成列表；新版学生端 `pageIndex=2` + 学生端请求头，兼容 `code:200` 响应）
+  - `GET /zhixuebao/report/exam/getExamData?examId=` 各科 `topicSetId`（`paperId`）补全，用于旧缓存报告或 `getReportMain` 未直接返回 `paperId` 的情况
 - 协议实现见 `src/common/zhixueClient.js` 与 `plugin/src/lib.rs`。
 
 ### 编译插件（需要 Rust）
@@ -211,7 +212,7 @@ AstroBox 插件 腕上智学网助手（WASM，WASI HTTP）
 rustup toolchain install 1.94.0-x86_64-pc-windows-gnu
 rustup target add wasm32-wasip2 --toolchain 1.94.0-x86_64-pc-windows-gnu
 powershell -ExecutionPolicy Bypass -File plugin\build.ps1
-# 产物：plugin\dist\wrist_zhixue_plugin.wasm、WristZhixue-0.3.9.abp
+# 产物：plugin\dist\wrist_zhixue_plugin.wasm、WristZhixue-0.3.10.abp
 ```
 
 插件开发注意：
@@ -239,8 +240,9 @@ powershell -ExecutionPolicy Bypass -File plugin\build.ps1
 - **未经真实账号数据验证**：
   - 真机 + AstroBox 的 interconnect 在线链路（本机手环未连接，无法端到端验证真实成绩字段）；
   - 智学网接口字段名按公开的 `zhixuewang-python` 实现整理，解析函数（`find_string / find_f64`）为宽松匹配；
-  - 0.3.9 新增的 `checksheet` / `errorbook` / `homeworks` 接口仅通过编译与模拟数据/Node 层校验，未用真实账号命中线上返回；
-    在线作业接口在参考库中也标注未完全测试，本插件先请求 `pageIndex=1`，列表为空时再尝试参考实现里的 `pageIndex=2`；
+  - 0.3.9 新增的 `checksheet` / `errorbook` / `homeworks` 接口与 0.3.10 修复已通过编译、模拟数据与 Node 服务层自测；
+    0.3.10 按公开的 2026-12-15 家长账号实测接口文档与新版学生端作业实现适配（`pageIndex=2`、`code:200`、`getExamData` 补 `paperId`），
+    仍未经本机真实账号端到端逐项点验；
   - 手环 (`<image>`) 直接加载智学网答题卡/错题图片的可用性未在真机验证，因此插件端提供「最近查看的答题卡」大图兜底；
   - 排名：`getReportMain` 不直接返回班级/年级排名，zhixuewang 是用 `getLevelTrend/getSubjectDiagnosis`
     的百分位换算的（公式未完全确认），本项目**不做换算**——接口直接带排名字段才显示，否则手环上隐藏排名行。
@@ -251,6 +253,7 @@ powershell -ExecutionPolicy Bypass -File plugin\build.ps1
 
 ## 版本记录
 
+- **v1.2.7 / 插件 0.3.10**（2026-12-24）：修复 0.3.9 新增功能在真实账号下报「缺少试卷信息」与在线作业不可用。插件报告接口在 `paperId` 缺失时调用 `getExamData` 用 `topicSetId` 自动补全，并新增 `papers` action；作业接口改用新版 `pageIndex=2`、`createTime` 当前时间与学生端请求头，兼容 `{"code":200,"info":"操作成功"}` 及 `code:3001/0002` 错误提示；手环端旧缓存检测到缺 `paperId` 时自动触发重同步，详情页也能按考试按需补试卷 ID 并写回缓存。
 - **v1.2.6 / 插件 0.3.9**（2026-12-23）：新增小题分、答题卡、AI 错题本和在线作业四项能力。插件新增 `checksheet` / `errorbook` / `homeworks` action，报告学科数据补充 `paperId` / `subjectCode`，登录状态下增加「最近查看的答题卡」大图兜底卡片；手环首页新增 AI错题本 / 在线作业快捷入口，报告页学科可点击进入学科详情，新增小题分/答题卡双 Tab、错题本逐层浏览与展开解析、作业未完成/已完成列表；同步更新插件说明文案与演示数据，并重建手环 10 / 11 包。
 - **插件 0.3.8**（2026-12-23）：界面配色改为读取 AstroBox 主题变量（`--color-bg`、`--color-text` 等），随系统浅色/深色模式自动切换白底黑字或黑底白字，卡片、输入框、提示条与按钮同步适配。
 - **插件 0.3.7**（2026-12-23）：标题说明下方新增隐私提示小字「此插件不会收集你的任何信息，作者对你的成绩没有任何兴趣💩」。

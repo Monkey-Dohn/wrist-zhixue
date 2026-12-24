@@ -127,6 +127,13 @@ export default {
         report = fresh;
         sub = this.pickSubject(report);
       }
+      if (sub && !sub.paperId && st.mode === 'online' && st.pluginOnline) {
+        try {
+          await this.service.ensureSubjectPaper(this.examId, sub);
+        } catch (e) {
+          // 离线或插件接口失败时保留“缺少试卷信息”提示
+        }
+      }
       if (!sub) {
         this.hasSubject = false;
         this.loading = false;
