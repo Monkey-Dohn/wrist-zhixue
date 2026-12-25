@@ -164,7 +164,7 @@ export function createZhixueClient() {
 
   // 返回插件的 ping 响应（{ pong, version, loggedIn, student }）；插件离线 / 超时返回 null
   function ping() {
-    return request('ping', {}, 3500)
+    return request('ping', {}, 1800)
       .then((res) => {
         const ok = Boolean(res && res.pong);
         setReady(ok);

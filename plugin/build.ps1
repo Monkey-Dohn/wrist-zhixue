@@ -19,6 +19,11 @@ param([switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 
+# 本机若残留失效的本地代理环境变量（如 127.0.0.1:7897），cargo 拉取依赖会直接失败。
+foreach ($proxyName in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
+    Remove-Item "Env:$proxyName" -ErrorAction SilentlyContinue
+}
+
 $pluginRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $MyInvocation.MyCommand.Path))
 $dist = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot 'dist'))
 $icon = Join-Path $pluginRoot 'icon.png'

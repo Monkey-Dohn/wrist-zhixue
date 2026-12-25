@@ -87,19 +87,16 @@
                 <text class="err-toggle">{{t.expanded ? '收起' : '展开'}}</text>
               </div>
               <text if="{{t.content}}" class="err-content {{t.expanded ? 'err-content-open' : ''}}">{{t.content}}</text>
-              <text if="{{!t.content && t.topicImgUrl}}" class="err-img-hint">题目为图片：</text>
-              <image if="{{t.topicImgUrl}}" class="err-img" src="{{t.topicImgUrl}}"></image>
-              <text if="{{!t.content && !t.topicImgUrl}}" class="err-empty-text">暂无题目文本，可查看答题卡原图。</text>
+              <text elif="{{t.hasTopicImg}}" class="err-empty-text">题目为图片，手环暂不显示，请到手机查看。</text>
+              <text if="{{!t.content && !t.hasTopicImg}}" class="err-empty-text">暂无题目文本，请到手机查看完整试题。</text>
               <div if="{{t.expanded}}" class="err-detail">
                 <text if="{{t.answer}}" class="err-block-label">答案</text>
                 <text if="{{t.answer}}" class="err-block-text">{{t.answer}}</text>
-                <text if="{{t.answerUrl}}" class="err-block-label">答案图片</text>
-                <image if="{{t.answerUrl}}" class="err-img" src="{{t.answerUrl}}"></image>
+                <text if="{{!t.answer && t.hasAnswerImg}}" class="err-empty-text">答案为图片，手环暂不显示，请到手机查看。</text>
                 <text if="{{t.analysis}}" class="err-block-label">解析</text>
                 <text if="{{t.analysis}}" class="err-block-text">{{t.analysis}}</text>
-                <text if="{{t.analysisImgUrl}}" class="err-block-label">解析图片</text>
-                <image if="{{t.analysisImgUrl}}" class="err-img" src="{{t.analysisImgUrl}}"></image>
-                <text if="{{!t.answer && !t.analysis && !t.answerUrl}}" class="err-block-text">暂无答案与解析，可查看答题卡原图。</text>
+                <text if="{{!t.analysis && t.hasAnalysisImg}}" class="err-empty-text">解析为图片，手环暂不显示，请到手机查看。</text>
+                <text if="{{!t.answer && !t.analysis && !t.hasAnswerImg && !t.hasAnalysisImg}}" class="err-empty-text">暂无答案与解析，请到手机查看。</text>
               </div>
             </div>
             <text class="err-tip">点击题目可展开答案与解析</text>
@@ -281,7 +278,11 @@ export default {
     if (cached) {
       this.applyTopics(cached, false);
       this.topicsLoading = false;
-      this.refreshTopics();
+      // 新版本缓存不再后台刷新；只有旧版缺公式转换的错题缓存会在后台单科补刷一次。
+      const formulaOld = typeof cached.formulaVersion !== 'number' || cached.formulaVersion < 1;
+      if (formulaOld && st.pluginOnline) {
+        this.refreshTopics();
+      }
       return;
     }
     this.topicsLoading = true;
@@ -323,6 +324,10 @@ export default {
     const arr = Array.isArray(src.topics) ? src.topics : [];
     for (let i = 0; i < arr.length; i++) {
       const t = arr[i];
+      const hasAnswerImg =
+        Boolean(t.hasAnswerImg) ||
+        Boolean(t.answerUrl) ||
+        (Array.isArray(t.answerImages) && t.answerImages.length > 0);
       list.push({
         key: 'e-' + i,
         title: t.title,
@@ -332,9 +337,9 @@ export default {
         content: t.content || '',
         answer: t.answer || '',
         analysis: t.analysis || '',
-        answerUrl: t.answerUrl || '',
-        topicImgUrl: t.topicImgUrl || '',
-        analysisImgUrl: t.analysisImgUrl || '',
+        hasTopicImg: Boolean(t.hasTopicImg) || Boolean(t.topicImgUrl),
+        hasAnswerImg,
+        hasAnalysisImg: Boolean(t.hasAnalysisImg) || Boolean(t.analysisImgUrl),
         expanded: false,
       });
     }
@@ -628,6 +633,17 @@ export default {
   background-color: #F7FBFA;
   margin-top: 5px;
   object-fit: contain;
+}
+.err-img-ph {
+  width: 168px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #7A8E92;
+  background-color: #F7FBFA;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 5px;
+  text-align: center;
 }
 .err-detail {
   width: 168px;

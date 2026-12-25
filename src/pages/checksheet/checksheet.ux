@@ -6,7 +6,7 @@
           <div class="back-btn" @click="goBack">
             <text class="back-glyph">‹</text>
           </div>
-          <text class="top-title">{{tab === 'sheet' ? '答题卡' : '小题分'}}</text>
+          <text class="top-title">小题分</text>
         </div>
 
         <div class="subject-head">
@@ -14,23 +14,14 @@
           <text class="subject-exam">{{examName}}</text>
         </div>
 
-        <div class="tabs">
-          <div class="tab {{tab === 'score' ? 'tab-on' : ''}}" @click="switchTab('score')">
-            <text class="tab-txt {{tab === 'score' ? 'tab-txt-on' : ''}}">小题分</text>
-          </div>
-          <div class="tab {{tab === 'sheet' ? 'tab-on' : ''}}" @click="switchTab('sheet')">
-            <text class="tab-txt {{tab === 'sheet' ? 'tab-txt-on' : ''}}">答题卡</text>
-          </div>
-        </div>
-
         <div if="{{loading}}" class="hint-box">
-          <text class="hint-text">正在加载{{tab === 'sheet' ? '答题卡' : '小题分'}}…</text>
+          <text class="hint-text">正在加载小题分…</text>
         </div>
         <div elif="{{errorText && !hasData}}" class="hint-box" @click="retry">
           <text class="hint-text err-text">{{errorText}}</text>
           <text class="hint-action">点击重试</text>
         </div>
-        <div elif="{{tab === 'score'}}" class="sheet-body">
+        <div else class="sheet-body">
           <div if="{{summaryText}}" class="summary-card">
             <text class="summary-label">学科得分</text>
             <text class="summary-value">{{summaryText}}</text>
@@ -53,16 +44,6 @@
             </div>
           </div>
         </div>
-        <div else class="sheet-body">
-          <div if="{{images.length === 0}}" class="hint-box">
-            <text class="hint-text">暂无答题卡图片（成绩可能还未发布）</text>
-          </div>
-          <div for="{{img in images}}" tid="url" class="sheet-card">
-            <text class="sheet-label">{{img.label}}</text>
-            <image class="sheet-img" src="{{img.url}}"></image>
-          </div>
-          <text if="{{images.length > 0}}" class="sheet-tip">图片加载不出来时，请在手机 AstroBox 插件「最近查看的答题卡」查看大图</text>
-        </div>
 
         <div class="demo-note {{noteOk ? 'note-ok' : ''}}" show="{{noteText}}">
           <text class="demo-note-txt {{noteOk ? 'note-txt-ok' : ''}}">{{noteText}}</text>
@@ -81,21 +62,17 @@ export default {
     paperId: '',
     subjectName: '',
     examName: '',
-    mode: 'score',
   },
   private: {
-    tab: 'score',
     loading: true,
     errorText: '',
     hasData: false,
     topics: [],
-    images: [],
     summaryText: '',
     noteText: '',
     noteOk: false,
   },
   async onInit() {
-    this.tab = this.mode === 'sheet' ? 'sheet' : 'score';
     this.service = this.$app.$def.getService();
     await this.load();
   },
@@ -111,7 +88,6 @@ export default {
     if (cached) {
       this.apply(cached);
       this.loading = false;
-      this.refreshInBackground();
       return;
     }
     this.loading = true;
@@ -183,13 +159,6 @@ export default {
       });
     }
     this.topics = topics;
-    const imgs = [];
-    const rawImgs = Array.isArray(src.sheetImages) ? src.sheetImages : [];
-    for (let i = 0; i < rawImgs.length; i++) {
-      if (!rawImgs[i]) continue;
-      imgs.push({ url: rawImgs[i], label: '第 ' + (i + 1) + ' 页' });
-    }
-    this.images = imgs;
     if (typeof src.totalScore === 'number' && isFinite(src.totalScore)) {
       const full =
         typeof src.standardScore === 'number' && isFinite(src.standardScore)
@@ -222,9 +191,6 @@ export default {
       this.noteText = '离线 · 使用已缓存数据';
       this.noteOk = false;
     }
-  },
-  switchTab(next) {
-    this.tab = next === 'sheet' ? 'sheet' : 'score';
   },
   retry() {
     this.hasData = false;
@@ -439,8 +405,22 @@ export default {
   width: 176px;
   height: 250px;
   border-radius: 10px;
-  background-color: #FFFFFF;
+  background-color: #F7FBFA;
   object-fit: contain;
+}
+.sheet-ph {
+  align-items: center;
+  justify-content: center;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D3EDE8;
+}
+.sheet-ph-txt {
+  width: 140px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #6E858A;
+  text-align: center;
 }
 .sheet-tip {
   width: 196px;

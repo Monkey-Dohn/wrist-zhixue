@@ -14,7 +14,7 @@
         <div class="acct-card">
           <div class="acct-head">
             <text class="acct-label">学生账户</text>
-            <text class="acct-link" @click="openLogin">{{loggedIn ? '切换 ›' : '登录 ›'}}</text>
+            <text class="acct-link" @click="openSync">进入同步 ›</text>
           </div>
           <div if="{{loggedIn}}" class="acct-body">
             <div class="avatar">
@@ -25,59 +25,28 @@
               <text class="acct-sub">{{student.school}} · {{student.clazz}}</text>
             </div>
           </div>
-          <div else class="acct-empty" @click="openLogin">
+          <div else class="acct-empty" @click="openSync">
             <text class="acct-empty-title">未登录</text>
-            <text class="acct-empty-sub">点击查看登录方法</text>
+            <text class="acct-empty-sub">点击进入同步页完成登录</text>
           </div>
         </div>
 
-        <!-- 快捷入口：AI错题本 / 在线作业 -->
-        <div class="feature-row">
-          <div class="feature-card" @click="openErrorbook">
-            <text class="feature-title">AI错题本</text>
-            <text class="feature-sub">错题归纳</text>
+        <!-- 仅保留两个主模块，宽度与学生账户框一致 -->
+        <div class="module-list">
+          <div class="module-card" @click="openExams">
+            <div class="module-mid">
+              <text class="module-title">学情报告</text>
+              <text class="module-sub">考试报告 · 成绩与小题分</text>
+            </div>
+            <text class="module-arrow">›</text>
           </div>
-          <div class="feature-card feature-card-alt" @click="openHomework">
-            <text class="feature-title feature-title-alt">在线作业</text>
-            <text class="feature-sub feature-sub-alt">列表与截止</text>
+          <div class="module-card module-card-alt" @click="openHomework">
+            <div class="module-mid">
+              <text class="module-title module-title-alt">在线作业</text>
+              <text class="module-sub module-sub-alt">作业列表与截止时间</text>
+            </div>
+            <text class="module-arrow module-arrow-alt">›</text>
           </div>
-        </div>
-
-        <!-- 学情报告：只保留智学网的这一部分 -->
-        <div class="sec-head">
-          <text class="sec-title">学情报告</text>
-          <text class="sec-count" show="{{loggedIn && exams.length > 0}}">{{exams.length}} 场考试</text>
-        </div>
-
-        <div if="{{loading && exams.length === 0}}" class="hint-box">
-          <text class="hint-text">正在加载考试列表…</text>
-        </div>
-        <div elif="{{errorText}}" class="hint-box" @click="retry">
-          <text class="hint-text err-text">{{errorText}}</text>
-          <text class="hint-action">点击重试</text>
-        </div>
-        <div elif="{{!loggedIn}}" class="hint-box">
-          <text class="hint-text">登录学生账户后，这里会显示智学网学情报告的考试列表。</text>
-          <div class="demo-btn" @click="enterDemo">
-            <text class="demo-btn-txt">先看演示数据</text>
-          </div>
-        </div>
-        <div elif="{{exams.length === 0}}" class="hint-box">
-          <text class="hint-text">{{syncing ? '正在同步全部成绩，请稍候…' : (needSyncHint ? '还没同步成绩：到学生账户页点「同步全部成绩」' : '暂无考试报告')}}</text>
-          <text if="{{!syncing}}" class="hint-action" @click="onEmptyAction">{{needSyncHint ? '去同步 ›' : '刷新'}}</text>
-        </div>
-
-        <div
-          for="{{item in exams}}"
-          tid="id"
-          class="exam-card card-{{item.nameLines || 2}}"
-          @click="openReport(item)"
-        >
-          <div class="exam-mid">
-            <text class="exam-name name-{{item.nameLines || 2}}">{{item.name}}</text>
-            <text class="exam-sub">{{item.date}}{{item.status ? ' · ' + item.status : ''}}</text>
-          </div>
-          <text class="exam-arrow">›</text>
         </div>
 
         <div class="foot" show="{{loggedIn}}">
@@ -97,17 +66,9 @@ export default {
     loggedIn: false,
     student: {},
     avatarText: '学',
-    exams: [],
-    loading: false,
-    errorText: '',
     demoMode: false,
-    pluginOnline: false,
     syncing: false,
-    syncDone: 0,
-    syncTotal: 0,
-    syncedAt: 0,
     footText: '',
-    needSyncHint: false,
   },
   async onInit() {
     this.service = this.$app.$def.getService();
@@ -117,7 +78,6 @@ export default {
     await this.service.init();
     this._inited = true;
     this.syncState();
-    this.loadExams();
   },
   onShow() {
     if (!this._inited) return;
@@ -125,29 +85,12 @@ export default {
     this.refreshOnline();
   },
   async refreshOnline() {
-    let res = null;
     try {
-      res = await this.service.refreshFromPlugin();
+      await this.service.refreshFromPlugin();
     } catch (e) {
       // 插件离线 / 超时：沿用本地缓存状态
     }
     this.syncState();
-    this.loadExams();
-    if (res && res.online && res.loggedIn && this.service.needsSync()) {
-      this.autoSync();
-    }
-  },
-  async autoSync() {
-    if (this._autoSyncing) return;
-    this._autoSyncing = true;
-    try {
-      await this.service.syncAll();
-      this.syncState();
-      this.loadExams();
-    } catch (e) {
-      // 自动同步失败时保留旧缓存，学生账户页可手动重试
-    }
-    this._autoSyncing = false;
   },
   onDestroy() {
     if (this._unsub) this._unsub();
@@ -159,12 +102,9 @@ export default {
     const name = this.student.name ? String(this.student.name) : '';
     this.avatarText = name ? name.slice(0, 1) : '学';
     this.demoMode = s.mode === 'demo';
-    this.pluginOnline = Boolean(s.pluginOnline);
     this.syncing = Boolean(s.syncing);
-    this.syncDone = s.syncDone || 0;
-    this.syncTotal = s.syncTotal || 0;
     this.syncedAt = s.syncedAt || 0;
-    const timeText = formatSyncedAt(s.syncedAt);
+    const timeText = formatSyncedAt(this.syncedAt);
     if (s.mode === 'demo') {
       this.footText = '演示数据 · 非真实成绩';
     } else if (s.mode === 'online') {
@@ -178,77 +118,23 @@ export default {
     } else {
       this.footText = '';
     }
-    this.needSyncHint = s.mode === 'online' && !s.syncing && !s.syncedAt && this.exams.length === 0;
   },
-  async loadExams(force) {
-    this.syncState();
-    if (!this.loggedIn) {
-      this.exams = [];
-      this.loading = false;
-      this.errorText = '';
-      return;
-    }
-    if (this.exams.length === 0) this.loading = true;
-    this.errorText = '';
-    try {
-      const list = await this.service.getExams(force === true);
-      this.exams = this.decorateExams(list);
-    } catch (e) {
-      this.exams = [];
-      this.errorText = (e && e.message) || '加载失败，点击重试';
-    }
-    this.loading = false;
-    this.syncState();
-  },
-  retry() {
-    this.loadExams(true);
-  },
-  openLogin() {
+  openSync() {
     router.push({ uri: 'pages/login' });
   },
-  openErrorbook() {
+  openExams() {
     if (!this.loggedIn) {
-      this.openLogin();
+      this.openSync();
       return;
     }
-    router.push({ uri: 'pages/errorbook' });
+    router.push({ uri: 'pages/exams' });
   },
   openHomework() {
     if (!this.loggedIn) {
-      this.openLogin();
+      this.openSync();
       return;
     }
     router.push({ uri: 'pages/homework' });
-  },
-  goLogin() {
-    router.push({ uri: 'pages/login' });
-  },
-  onEmptyAction() {
-    if (this.needSyncHint) {
-      this.goLogin();
-    } else {
-      this.retry();
-    }
-  },
-  decorateExams(list) {
-    const arr = list || [];
-    return arr.map((item) => {
-      const text = String(item.name || '');
-      let units = 0;
-      for (let i = 0; i < text.length; i++) {
-        units += text.charCodeAt(i) > 255 ? 1 : 0.56;
-      }
-      const lines = Math.max(1, Math.min(3, Math.ceil(units / 10.6)));
-      return Object.assign({}, item, { nameLines: lines });
-    });
-  },
-  openReport(item) {
-    router.push({ uri: 'pages/report', params: { examId: item.id } });
-  },
-  async enterDemo() {
-    await this.service.loginDemo();
-    this.syncState();
-    this.loadExams();
   },
 };
 </script>
@@ -397,170 +283,75 @@ export default {
   margin-top: 2px;
 }
 
-/* —— 快捷入口 —— */
-.feature-row {
+/* —— 主模块：宽度与账户框一致（196px） —— */
+.module-list {
   flex-shrink: 0;
   width: 196px;
-  flex-direction: row;
+  flex-direction: column;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
-.feature-card {
+.module-card {
   flex-shrink: 0;
-  width: 94px;
-  height: 58px;
-  padding: 9px 8px;
-  border-radius: 18px;
-  background-color: #F0FBF8;
+  width: 196px;
+  height: 70px;
+  padding: 12px 14px;
+  border-radius: 22px;
+  background-color: #FFFFFF;
   border-width: 1px;
   border-style: solid;
   border-color: #CBE9E4;
-  flex-direction: column;
-  justify-content: center;
-  margin-right: 8px;
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 10px;
 }
-.feature-card-alt {
-  background-color: #F0F6FF;
+.module-card-alt {
+  background-color: #F7FAFF;
   border-color: #D3E4FA;
-  margin-right: 0;
+  margin-bottom: 0;
 }
-.feature-title {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
+.module-mid {
+  flex: 1;
+  flex-direction: column;
+}
+.module-title {
+  font-size: 19px;
+  line-height: 26px;
+  height: 26px;
   font-weight: bold;
   color: #0B5B55;
   lines: 1;
   text-overflow: ellipsis;
 }
-.feature-title-alt {
+.module-title-alt {
   color: #23578F;
 }
-.feature-sub {
-  font-size: 10px;
-  line-height: 14px;
-  height: 14px;
+.module-sub {
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
   color: #5E8882;
   margin-top: 2px;
   lines: 1;
   text-overflow: ellipsis;
 }
-.feature-sub-alt {
+.module-sub-alt {
   color: #5A7595;
 }
-
-/* —— 学情报告 —— */
-.sec-head {
+.module-arrow {
   flex-shrink: 0;
-  width: 196px;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-  padding-left: 4px;
-  padding-right: 4px;
-}
-.sec-title {
-  font-size: 18px;
-  line-height: 25px;
-  height: 25px;
-  font-weight: bold;
-  color: #14343B;
-}
-.sec-count {
-  font-size: 12px;
-  line-height: 17px;
-  height: 17px;
-  color: #5F8480;
-}
-.err-text {
-  color: #B23A3A;
-}
-.hint-action {
-  font-size: 14px;
-  line-height: 20px;
-  height: 20px;
-  color: #078C7F;
-  font-weight: bold;
-  margin-top: 8px;
-}
-.demo-btn {
-  margin-top: 10px;
-  padding: 7px 16px;
-  border-radius: 16px;
-  background-color: #05A99A;
-}
-.demo-btn-txt {
-  font-size: 15px;
-  line-height: 21px;
-  height: 21px;
-  font-weight: bold;
-  color: #FFFFFF;
-}
-
-.exam-card {
-  flex-shrink: 0;
-  width: 196px;
-  padding: 10px 10px 10px 12px;
-  border-radius: 20px;
-  background-color: #FFFFFF;
-  border-width: 1px;
-  border-style: solid;
-  border-color: #D3EDE8;
-  flex-direction: row;
-  align-items: center;
-  margin-bottom: 7px;
-}
-.card-1 {
-  height: 58px;
-}
-.card-2 {
-  height: 76px;
-}
-.card-3 {
-  height: 94px;
-}
-.exam-mid {
-  flex: 1;
-  flex-direction: column;
-}
-.exam-name {
-  width: 154px;
-  font-size: 14px;
-  line-height: 18px;
-  font-weight: bold;
-  color: #1B333A;
-  lines: 3;
-  text-overflow: ellipsis;
-}
-.name-1 {
-  height: 18px;
-}
-.name-2 {
-  height: 36px;
-}
-.name-3 {
-  height: 54px;
-}
-.exam-sub {
-  font-size: 11px;
-  line-height: 14px;
-  height: 14px;
-  color: #6E858A;
-  margin-top: 2px;
-  lines: 1;
-  text-overflow: ellipsis;
-}
-.exam-arrow {
-  flex-shrink: 0;
-  width: 14px;
-  font-size: 22px;
+  width: 16px;
+  font-size: 24px;
   line-height: 30px;
   height: 30px;
   color: #8CBDB7;
-  margin-left: 4px;
-  text-align: center;
+  text-align: right;
+  margin-left: 6px;
 }
+.module-arrow-alt {
+  color: #8DA9C9;
+}
+
 .foot {
   flex-shrink: 0;
   width: 196px;

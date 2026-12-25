@@ -6,3 +6,4 @@ build/
 Thumbs.db
 plugin/target/
 plugin/dist/*.abp
+plugin/backup-pc-0.3.10/

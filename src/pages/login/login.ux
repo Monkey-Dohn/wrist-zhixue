@@ -50,7 +50,7 @@
         <text class="primary-btn-text {{refreshing ? 'primary-btn-text-off' : ''}}">{{refreshing ? (syncing ? '正在同步…' : '正在查询…') : '刷新登录状态'}}</text>
       </div>
 
-      <!-- 离线优先：一次同步全部考试报告，之后离开手机也能看 -->
+      <!-- 离线优先：每次同步 10 场考试报告，同步完可继续下一批，之后离开手机也能看 -->
       <div if="{{mode === 'online'}}" class="sync-row {{syncing ? 'sync-row-off' : ''}}" @click="onSyncClick">
         <div class="sync-mid">
           <text class="sync-title">{{syncTitle}}</text>
@@ -58,6 +58,7 @@
         </div>
         <text class="sync-arrow">›</text>
       </div>
+      <text if="{{mode === 'online'}}" class="cap-note">每次同步 10 场 · 上限 40 场</text>
 
       <text if="{{tip}}" class="tip">{{tip}}</text>
 
@@ -90,7 +91,11 @@ export default {
     syncing: false,
     syncDone: 0,
     syncTotal: 0,
-    syncTitle: '同步全部成绩',
+    syncRemaining: 0,
+    syncBatchDone: 0,
+    syncBatchTotal: 0,
+    syncBatchSize: 10,
+    syncTitle: '同步最近 10 场成绩',
     syncSub: '',
   },
   onInit() {
@@ -125,16 +130,25 @@ export default {
     this.syncing = Boolean(s.syncing);
     this.syncDone = s.syncDone || 0;
     this.syncTotal = s.syncTotal || 0;
+    this.syncRemaining = s.syncRemaining || 0;
+    this.syncBatchDone = s.syncBatchDone || 0;
+    this.syncBatchTotal = s.syncBatchTotal || 0;
+    this.syncBatchSize = s.syncBatchSize || 10;
     if (s.syncing) {
       this.syncTitle = '正在同步 ' + this.syncDone + '/' + this.syncTotal + '…';
-      this.syncSub = '拉取每场考试报告并保存到手表';
+      this.syncSub = '正在拉取本批考试报告与小题分';
+    } else if (this.syncRemaining > 0) {
+      const next = Math.min(this.syncBatchSize, this.syncRemaining);
+      this.syncTitle = '继续同步';
+      this.syncSub = '已同步 ' + this.syncBatchDone + ' 场 · 需要更多可再同步 ' + next + ' 场';
     } else {
-      this.syncTitle = '同步全部成绩';
+      const allDone = this.syncBatchTotal > 0 && this.syncBatchDone >= this.syncBatchTotal;
+      this.syncTitle = (allDone ? '刷新最近 ' : '同步最近 ') + Math.min(this.syncBatchSize, this.syncBatchTotal || this.syncBatchSize) + ' 场成绩';
       const t = formatSyncedAt(s.syncedAt);
       if (t) {
-        this.syncSub = '上次同步 ' + t + ' · 已缓存 ' + (s.cachedExamCount || 0) + ' 场';
+        this.syncSub = (allDone ? '已同步全部 ' + this.syncBatchTotal + ' 场 · ' : '') + '上次同步 ' + t + ' · 已缓存 ' + (s.cachedExamCount || 0) + ' 场';
       } else {
-        this.syncSub = '同步后，离开手机也能查看全部成绩';
+        this.syncSub = '有需要可继续同步更多';
       }
     }
   },
@@ -155,20 +169,28 @@ export default {
       this.tip = '';
     }
     try {
-      const res = await this.service.refreshFromPlugin();
+      const res = await this.service.refreshFromPlugin(!silent);
       this.syncState();
       if (res.online && res.loggedIn) {
         if (!silent) {
           const ok = await this.doSync(true);
+          const st = this.service.getState();
+          let shouldBack = true;
           if (ok) {
-            const st = this.service.getState();
-            prompt.showToast({
-              message: '已登录：' + ((res.student && res.student.name) || '学生') + '，已同步 ' + (st.cachedExamCount || 0) + ' 场',
-            });
+            if ((st.syncRemaining || 0) > 0) {
+              shouldBack = false;
+              prompt.showToast({
+                message: '已登录：' + ((res.student && res.student.name) || '学生') + '，已同步 ' + (st.syncBatchDone || 0) + ' 场；需要更多可点下方继续同步',
+              });
+            } else {
+              prompt.showToast({
+                message: '已登录：' + ((res.student && res.student.name) || '学生') + '，已同步 ' + (st.cachedExamCount || 0) + ' 场',
+              });
+            }
           } else {
             prompt.showToast({ message: '已登录，成绩同步还没完成' });
           }
-          router.back();
+          if (shouldBack) router.back();
         }
       } else if (!silent) {
         if (!res.online) {
@@ -196,11 +218,24 @@ export default {
         if (!fromRefresh) prompt.showToast({ message: '账号下暂无考试' });
         return true;
       }
+      const remaining = res.remaining || 0;
       if (res.failed > 0) {
-        this.tip = '已同步 ' + res.ok + '/' + res.total + ' 场，其余失败，可稍后再试';
+        this.tip = '本批已同步 ' + res.ok + '/' + res.total + ' 场，' + (remaining > 0 ? '需要更多可点下方继续同步' : '失败的可稍后重新同步');
         return false;
       }
-      if (!fromRefresh) prompt.showToast({ message: '已同步 ' + res.ok + ' 场成绩' });
+      if (res.details && res.details.failed > 0) {
+        this.tip = '本批已同步 ' + res.ok + ' 场，部分小题分缓存失败' + (remaining > 0 ? '；需要更多可点下方继续同步' : '，可再点一次同步补齐');
+        return false;
+      }
+      if (!fromRefresh) {
+        if (remaining > 0) {
+          this.tip = '已同步 ' + res.ok + ' 场；需要更多可点下方继续同步';
+          prompt.showToast({ message: '已同步 ' + res.ok + ' 场' });
+        } else {
+          this.tip = '已同步全部 ' + res.doneInCycle + ' 场成绩';
+          prompt.showToast({ message: '已同步全部 ' + res.doneInCycle + ' 场成绩' });
+        }
+      }
       return true;
     } catch (e) {
       this.tip = (e && e.message) || '同步失败，请确认手环已连接 AstroBox';
@@ -357,6 +392,18 @@ export default {
   lines: 1;
   text-overflow: ellipsis;
   margin-top: 2px;
+}
+.cap-note {
+  flex-shrink: 0;
+  width: 196px;
+  font-size: 12px;
+  line-height: 17px;
+  height: 17px;
+  color: #3F6E68;
+  text-align: center;
+  margin-top: 4px;
+  lines: 1;
+  text-overflow: ellipsis;
 }
 .sync-arrow {
   font-size: 22px;

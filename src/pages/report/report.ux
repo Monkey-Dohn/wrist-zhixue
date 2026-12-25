@@ -28,22 +28,13 @@
               <text class="total-score">{{scoreText}}</text>
               <text class="total-full" show="{{fullText}}">/ {{fullText}}</text>
             </div>
-            <div class="rank-row" show="{{hasRank}}">
-              <div class="rank-chip" show="{{report.classRank > 0}}">
-                <text class="rank-chip-txt">班级第 {{report.classRank}} 名</text>
-              </div>
-              <div class="rank-chip" show="{{report.gradeRank > 0}}">
-                <text class="rank-chip-txt">年级第 {{report.gradeRank}} 名</text>
-              </div>
-            </div>
           </div>
 
           <!-- 离线趋势：每科各自和上一场同科考试比较；总分只在科目完全一致时比较，数据来自本地缓存 -->
           <div if="{{hasTrend}}" class="trend-card">
             <text class="trend-title">{{trendTitle}}</text>
-            <div class="trend-row" show="{{trendTotalText || trendRankText}}">
+            <div class="trend-row" show="{{trendTotalText}}">
               <text if="{{trendTotalText}}" class="trend-pill {{trendTotalCls}}">{{trendTotalText}}</text>
-              <text if="{{trendRankText}}" class="trend-pill {{trendRankCls}}">{{trendRankText}}</text>
             </div>
             <text if="{{trendSubjText}}" class="trend-sub">{{trendSubjText}}</text>
           </div>
@@ -83,13 +74,10 @@ export default {
     report: { examName: '', date: '', subjects: [] },
     scoreText: '--',
     fullText: '',
-    hasRank: false,
     hasTrend: false,
     trendTitle: '',
     trendTotalText: '',
     trendTotalCls: 'trend-flat',
-    trendRankText: '',
-    trendRankCls: 'trend-flat',
     trendSubjText: '',
     noteText: '',
     noteOk: false,
@@ -111,9 +99,10 @@ export default {
       // 离线优先：有缓存先用缓存秒开，再在后台向插件要最新数据
       const cached = this.service.getCachedReport(this.examId);
       if (cached) {
+        // 有缓存直接显示，不再每次进页面都在后台请求插件；
+        // 避免慢请求排队拖慢后续页面操作。需要更新时在同步页同步全部成绩。
         this.applyReport(cached);
         this.loading = false;
-        this.refreshInBackground();
         return;
       }
     }
@@ -154,7 +143,6 @@ export default {
     this.report = Object.assign({}, r, { subjects });
     this.scoreText = r.totalScore === null ? '--' : String(r.totalScore);
     this.fullText = r.standardScore === null ? '' : String(r.standardScore);
-    this.hasRank = r.classRank > 0 || r.gradeRank > 0;
     this.demoMode = this.service.getState().mode === 'demo';
     this.updateNote();
   },
@@ -165,7 +153,7 @@ export default {
       this.hasTrend = false;
       return;
     }
-    const hasAny = t.totalDelta !== null || t.rankDelta !== null || t.subCount > 0;
+    const hasAny = t.totalDelta !== null || t.subCount > 0;
     if (!hasAny) {
       this.hasTrend = false;
       return;
@@ -181,43 +169,27 @@ export default {
     }
 
     const d = t.totalDelta;
-    const scoreLabel = this._curSubjectCount === 1 ? '成绩' : '总分';
     if (d === null) {
       this.trendTotalText = '';
       this.trendTotalCls = 'trend-flat';
     } else if (d > 0) {
-      this.trendTotalText = scoreLabel + ' +' + d;
+      this.trendTotalText = '进步 ' + d + ' 分';
       this.trendTotalCls = 'trend-up';
     } else if (d < 0) {
-      this.trendTotalText = scoreLabel + ' ' + d;
+      this.trendTotalText = '退步 ' + (-d) + ' 分';
       this.trendTotalCls = 'trend-down';
     } else {
-      this.trendTotalText = scoreLabel + ' 持平';
+      this.trendTotalText = '持平';
       this.trendTotalCls = 'trend-flat';
     }
 
-    const r = t.rankDelta;
-    if (r === null) {
-      this.trendRankText = '';
-      this.trendRankCls = 'trend-flat';
-    } else if (r > 0) {
-      this.trendRankText = '班级 ↑' + r;
-      this.trendRankCls = 'trend-up';
-    } else if (r < 0) {
-      this.trendRankText = '班级 ↓' + -r;
-      this.trendRankCls = 'trend-down';
-    } else {
-      this.trendRankText = '班级 持平';
-      this.trendRankCls = 'trend-flat';
-    }
-
-    if (!t.subCount || (this._curSubjectCount === 1 && (t.totalDelta !== null || t.rankDelta !== null))) {
+    if (!t.subCount || (this._curSubjectCount === 1 && t.totalDelta !== null)) {
       this.trendSubjText = '';
     } else if (t.bestSub && t.worstSub && t.bestSub.delta === 0 && t.worstSub.delta === 0) {
       this.trendSubjText = '各科与上次同科持平';
     } else if (t.subCount === 1 && t.bestSub) {
       const one = t.bestSub;
-      this.trendSubjText = one.name + (one.delta > 0 ? ' 提高 ' + one.delta + ' 分' : one.delta < 0 ? ' 下降 ' + -one.delta + ' 分' : ' 持平');
+      this.trendSubjText = one.name + (one.delta > 0 ? ' 进步 ' + one.delta + ' 分' : one.delta < 0 ? ' 退步 ' + -one.delta + ' 分' : ' 持平');
     } else {
       const parts = [];
       if (t.bestSub && t.bestSub.delta > 0) {
@@ -346,26 +318,6 @@ export default {
   margin-left: 4px;
   margin-bottom: 8px;
 }
-.rank-row {
-  flex-direction: row;
-  justify-content: center;
-  margin-top: 6px;
-}
-.rank-chip {
-  padding: 4px 10px;
-  border-radius: 12px;
-  background-color: #DDF6F1;
-  margin-left: 3px;
-  margin-right: 3px;
-}
-.rank-chip-txt {
-  font-size: 12px;
-  line-height: 17px;
-  height: 17px;
-  color: #0B7F73;
-  font-weight: bold;
-}
-
 /* —— 较上次（离线趋势） —— */
 .trend-card {
   flex-shrink: 0;
@@ -389,8 +341,8 @@ export default {
   text-overflow: ellipsis;
 }
 .trend-row {
-  flex-direction: row;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   margin-top: 5px;
 }
 .trend-pill {
@@ -399,7 +351,8 @@ export default {
   height: 17px;
   padding: 3px 9px;
   border-radius: 11px;
-  margin-right: 6px;
+  margin-right: 0;
+  margin-bottom: 4px;
   font-weight: bold;
 }
 .trend-up {

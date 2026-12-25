@@ -49,8 +49,6 @@ export const DEMO_REPORTS = {
     date: '2026-11-12',
     totalScore: 578,
     standardScore: 750,
-    classRank: 8,
-    gradeRank: 62,
     subjects: [
       { name: '语文', score: 109, standardScore: 150 },
       { name: '数学', score: 121, standardScore: 150 },
@@ -66,8 +64,6 @@ export const DEMO_REPORTS = {
     date: '2026-10-09',
     totalScore: 561,
     standardScore: 750,
-    classRank: 11,
-    gradeRank: 87,
     subjects: [
       { name: '语文', score: 106, standardScore: 150 },
       { name: '数学', score: 115, standardScore: 150 },
@@ -83,8 +79,6 @@ export const DEMO_REPORTS = {
     date: '2026-09-03',
     totalScore: 548,
     standardScore: 750,
-    classRank: 14,
-    gradeRank: 105,
     subjects: [
       { name: '语文', score: 103, standardScore: 150 },
       { name: '数学', score: 112, standardScore: 150 },
@@ -100,8 +94,6 @@ export const DEMO_REPORTS = {
     date: '2026-07-01',
     totalScore: 590,
     standardScore: 750,
-    classRank: 6,
-    gradeRank: 48,
     subjects: [
       { name: '语文', score: 112, standardScore: 150 },
       { name: '数学', score: 124, standardScore: 150 },

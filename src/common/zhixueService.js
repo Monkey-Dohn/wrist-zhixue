@@ -10,11 +10,12 @@
  *   - 学生信息、考试列表、每场考试的报告都会缓存到 @system.storage；
  *   - 页面先用缓存渲染，插件在线时再后台刷新；
  *   - 没有手机时（插件离线）也能查看上次同步的全部成绩；
- *   - 「同步全部成绩」一次把所有考试报告下载并落盘（按考试 id 去重，最多 20 场）。
+ *   - 「同步成绩」每批同步 10 场考试报告，按考试 id 去重，最多缓存 40 场，可继续下一批。
  */
 
 import storage from '@system.storage';
 import { createZhixueClient } from './zhixueClient.js';
+import { clearImageCache } from './imageCache.js';
 import {
   DEMO_STUDENT,
   DEMO_EXAMS,
@@ -28,9 +29,16 @@ import {
 const STORAGE_KEY = 'wrist_zhixue_session_v1';
 const CACHE_KEY = 'wrist_zhixue_cache_v1';
 const CACHE_VERSION = 1;
-const MAX_CACHED_EXAMS = 20;
-const MAX_CACHED_DETAILS = 24;
+const DETAIL_CACHE_VERSION = 2;
+const ERRORBOOK_CACHE_VERSION = 1;
+const PLUGIN_STATUS_TTL_MS = 8000;
+const MAX_CACHED_EXAMS = 40;
+const MAX_CACHED_DETAILS = 360;
+const MAX_CACHE_CHARS = 420000;
 const SYNC_STALE_MS = 30 * 60 * 1000;
+// 每次同步最多处理 10 场考试（报告 + 该场小题分）；全部处理完后可由用户继续下一批，
+// 避免一次请求几十个接口导致手环长时间干等。手环端不再下载或显示图片。
+const SYNC_BATCH_EXAMS = 10;
 
 function normalizeStudent(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -110,16 +118,12 @@ function normalizeReport(raw, fallback) {
       grade: s.grade ? String(s.grade) : '',
     });
   }
-  const cRank = typeof src.classRank === 'number' && isFinite(src.classRank) ? src.classRank : 0;
-  const gRank = typeof src.gradeRank === 'number' && isFinite(src.gradeRank) ? src.gradeRank : 0;
   return {
     examId: examIdStr,
     examName: String(src.examName || fb.name || ''),
     date: String(src.date || fb.date || ''),
     totalScore: numOrNull(src.totalScore),
     standardScore: numOrNull(src.standardScore),
-    classRank: cRank,
-    gradeRank: gRank,
     subjects,
   };
 }
@@ -141,8 +145,6 @@ function decorateReport(report) {
     date: src.date || '',
     totalScore: typeof src.totalScore === 'number' && isFinite(src.totalScore) ? src.totalScore : null,
     standardScore: typeof src.standardScore === 'number' && isFinite(src.standardScore) ? src.standardScore : null,
-    classRank: typeof src.classRank === 'number' ? src.classRank : 0,
-    gradeRank: typeof src.gradeRank === 'number' ? src.gradeRank : 0,
     subjects,
   };
 }
@@ -180,12 +182,9 @@ function normalizeChecksheet(raw, meta) {
       subTopics: subs,
     });
   }
-  const sheetImages = [];
+  // 纯文字版不需要在手环里保留图片 URL；只记录“有没有图”，避免缓存无谓膨胀。
   const imgRaw = Array.isArray(src.sheetImages) ? src.sheetImages : [];
-  for (let i = 0; i < imgRaw.length; i++) {
-    const url = normalizeImageUrl(imgRaw[i]);
-    if (url) sheetImages.push(url);
-  }
+  const sheetImages = [];
   return {
     examId: String(src.examId || m.examId || ''),
     paperId: String(src.paperId || m.paperId || ''),
@@ -195,7 +194,8 @@ function normalizeChecksheet(raw, meta) {
     standardScore: numFrom(src.standardScore),
     topics,
     sheetImages,
-    fetchedAt: numFrom(src.fetchedAt) || Date.now(),
+    hasSheetImg: imgRaw.length > 0,
+    fetchedAt: numFrom(src.fetchedAt) || numFrom(m.fetchedAt) || Date.now(),
   };
 }
 
@@ -207,12 +207,10 @@ function normalizeErrorbook(raw, meta) {
   for (let i = 0; i < topicRaw.length; i++) {
     const item = topicRaw[i];
     if (!item) continue;
-    const answerImages = [];
-    const imgRaw = Array.isArray(item.answerImages) ? item.answerImages : [];
-    for (let j = 0; j < imgRaw.length; j++) {
-      const url = normalizeImageUrl(imgRaw[j]);
-      if (url) answerImages.push(url);
-    }
+    const answerImages = Array.isArray(item.answerImages) ? item.answerImages : [];
+    const hasTopicImg = Boolean(normalizeImageUrl(item.topicImgUrl));
+    const hasAnswerImg = Boolean(normalizeImageUrl(item.answerUrl)) || answerImages.length > 0;
+    const hasAnalysisImg = Boolean(normalizeImageUrl(item.analysisImgUrl));
     topics.push({
       title: String(item.title || '第' + (i + 1) + '题'),
       score: numFrom(item.score),
@@ -220,10 +218,9 @@ function normalizeErrorbook(raw, meta) {
       content: String(item.content || ''),
       answer: String(item.answer || ''),
       analysis: String(item.analysis || ''),
-      answerUrl: normalizeImageUrl(item.answerUrl),
-      answerImages,
-      topicImgUrl: normalizeImageUrl(item.topicImgUrl),
-      analysisImgUrl: normalizeImageUrl(item.analysisImgUrl),
+      hasTopicImg,
+      hasAnswerImg,
+      hasAnalysisImg,
       isCorrect: Boolean(item.isCorrect),
       difficulty: numFrom(item.difficulty),
       classScoreRate: numFrom(item.classScoreRate),
@@ -238,7 +235,10 @@ function normalizeErrorbook(raw, meta) {
     examName: String(src.examName || m.examName || ''),
     notice: String(src.notice || ''),
     topics,
-    fetchedAt: numFrom(src.fetchedAt) || Date.now(),
+    // 1.2.12 起错题文本会由插件把 MathML/LaTeX 公式转成可读纯文本。
+    // 旧缓存里公式丢失过，标记版本，打开时自动单科刷新一次。
+    formulaVersion: ERRORBOOK_CACHE_VERSION,
+    fetchedAt: numFrom(src.fetchedAt) || numFrom(m.fetchedAt) || Date.now(),
   };
 }
 
@@ -309,6 +309,9 @@ export function createZhixueService() {
   let cache = null;
   let syncPromise = null;
   let initPromise = null;
+  let pluginStatusCache = null;
+  let pluginStatusAt = 0;
+  let pluginStatusPromise = null;
 
   function notify() {
     listeners.forEach((fn) => {
@@ -410,6 +413,24 @@ export function createZhixueService() {
                   typeof data.reports === 'object'
                 ) {
                   cache = data;
+                  // 兼容上一版 1.2.15 的分批缓存（syncBatch 没有 total，exams 仍保留了未同步的旧考试）：
+                  // 只展示已经同步到手表的那一批，并补回远端总数供「继续同步」判断。
+                  if (cache.syncBatch && Array.isArray(cache.syncBatch.done)) {
+                    const allExams = Array.isArray(cache.exams) ? cache.exams : [];
+                    const doneSet = {};
+                    for (let i = 0; i < cache.syncBatch.done.length; i++) {
+                      doneSet[String(cache.syncBatch.done[i])] = 1;
+                    }
+                    const rawTotal = Number(cache.syncBatch.total);
+                    if (!isFinite(rawTotal) || rawTotal < allExams.length) {
+                      cache = Object.assign({}, cache, {
+                        syncBatch: Object.assign({}, cache.syncBatch, { total: allExams.length }),
+                      });
+                    }
+                    cache = Object.assign({}, cache, {
+                      exams: allExams.filter((e) => doneSet[String(e.id)]),
+                    });
+                  }
                   // 旧版缓存里的报告没有 paperId；在线时置为待同步，让首页自动刷新一次。
                   // 不直接清缓存，离线时旧成绩仍可查看，详情页会再按需补试卷 ID。
                   let missingPaper = false;
@@ -446,7 +467,51 @@ export function createZhixueService() {
     });
   }
 
+  // 把主缓存压到安全体积内：超出时优先丢弃最旧的错题/小题分详情，
+// 保留考试列表、报告、作业与最新详情，避免 storage.set 因单值过大静默失败。
+  function trimCacheForStorage(data) {
+    if (!data) return data;
+    const copy = Object.assign({}, data, {
+      checksheets: Object.assign({}, data.checksheets || {}),
+      errorbooks: Object.assign({}, data.errorbooks || {}),
+    });
+    const raw = JSON.stringify(copy);
+    if (raw.length <= MAX_CACHE_CHARS) return copy;
+    const entries = [];
+    const examOrder = {};
+    const list = Array.isArray(copy.exams) ? copy.exams : [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id !== undefined) examOrder[String(list[i].id)] = i;
+    }
+    const collect = (kind, map) => {
+      Object.keys(map).forEach((key) => {
+        const item = map[key];
+        const examId = key.split('|')[0];
+        entries.push({
+          kind,
+          key,
+          order: typeof examOrder[examId] === 'number' ? examOrder[examId] : 999,
+          fetchedAt: item && item.fetchedAt ? item.fetchedAt : 0,
+          size: JSON.stringify(item || {}).length + key.length + 6,
+        });
+      });
+    };
+    collect('checksheets', copy.checksheets);
+    collect('errorbooks', copy.errorbooks);
+    // 最近用过的详情优先保留：同步预取时按考试新旧传入 fetchedAt，
+    // 手动打开旧考试时用当前时间，因此旧考试也能留下来。
+    entries.sort((a, b) => a.fetchedAt - b.fetchedAt || b.order - a.order);
+    let size = raw.length;
+    for (let i = 0; i < entries.length && size > MAX_CACHE_CHARS; i++) {
+      const e = entries[i];
+      delete copy[e.kind][e.key];
+      size -= e.size;
+    }
+    return copy;
+  }
+
   function saveCache() {
+    cache = trimCacheForStorage(cache);
     const raw = cache ? JSON.stringify(cache) : '';
     return new Promise((resolve) => {
       let done = false;
@@ -490,23 +555,49 @@ export function createZhixueService() {
 
   /** 用新考试列表更新缓存：保留仍在列表里的旧报告，去掉已消失的考试 */
   async function applyExamList(list) {
-    const oldReports = cache && cache.reports ? cache.reports : {};
+    const old = cache || {};
+    const oldReports = old.reports || {};
     const reports = {};
     for (let i = 0; i < list.length; i++) {
       const id = list[i].id;
       if (oldReports[id]) reports[id] = oldReports[id];
     }
-    const old = cache || {};
+    let visible = list;
+    let syncBatch = old.syncBatch || null;
+    if (syncBatch && Array.isArray(syncBatch.done)) {
+      const valid = {};
+      const doneSet = {};
+      for (let i = 0; i < list.length; i++) valid[String(list[i].id)] = 1;
+      const done = [];
+      for (let i = 0; i < syncBatch.done.length; i++) {
+        const id = String(syncBatch.done[i]);
+        if (valid[id] && !doneSet[id]) {
+          doneSet[id] = 1;
+          done.push(id);
+        }
+      }
+      // 没同步到的旧考试不提前显示，只展示已同步到手表的那一批。
+      visible = list.filter((e) => doneSet[String(e.id)]);
+      syncBatch = {
+        cycleAt: syncBatch.cycleAt || Date.now(),
+        done,
+        total: list.length,
+      };
+    }
     cache = {
       v: CACHE_VERSION,
       account: accountKey(state.student),
       syncedAt: old.syncedAt || 0,
+      detailsVersion: old.detailsVersion || 0,
       examsAt: Date.now(),
-      exams: list,
+      exams: visible,
       reports,
       checksheets: old.checksheets || {},
-      errorbooks: old.errorbooks || {},
+      errorbooks: {},
+      detailSkip: old.detailSkip || {},
       homeworks: old.homeworks || null,
+      // 刷新考试列表不能抹掉当前分批同步进度，否则「继续同步」会丢失。
+      syncBatch,
     };
     await saveCache();
   }
@@ -517,6 +608,8 @@ export function createZhixueService() {
         .then(() => loadCache())
         .then(() => {
           notify();
+          // 清理旧版本缓存在手环里的图片文件；新版本不再显示图片。
+          clearImageCache().catch(() => {});
           // 后台探测一下 AstroBox 插件是否在线，不阻塞首屏
           refreshFromPlugin().catch(() => {});
         });
@@ -533,7 +626,35 @@ export function createZhixueService() {
     };
   }
 
+  function getBatchInfo() {
+    const examCount = cache && Array.isArray(cache.exams) ? cache.exams.length : 0;
+    if (!cache || !cache.syncBatch || !Array.isArray(cache.syncBatch.done)) {
+      return { started: false, total: examCount, done: 0, remaining: 0 };
+    }
+    const doneIds = cache.syncBatch.done;
+    const seen = {};
+    let done = 0;
+    for (let i = 0; i < doneIds.length; i++) {
+      const id = String(doneIds[i]);
+      if (id && !seen[id]) {
+        seen[id] = 1;
+        done += 1;
+      }
+    }
+    // 新版 syncBatch 带 total（远端考试总数）；兼容刚交付过的旧批次格式。
+    const batchTotal = Number(cache.syncBatch.total);
+    let total = isFinite(batchTotal) && batchTotal >= done ? batchTotal : Math.max(examCount, done);
+    if (total < done) total = done;
+    return {
+      started: true,
+      total,
+      done,
+      remaining: Math.max(0, total - done),
+    };
+  }
+
   function getState() {
+    const batch = getBatchInfo();
     return {
       mode: state.mode,
       student: state.student,
@@ -544,6 +665,11 @@ export function createZhixueService() {
       syncTotal: state.syncTotal,
       syncedAt: cache && cache.syncedAt ? cache.syncedAt : 0,
       cachedExamCount: cache && Array.isArray(cache.exams) ? cache.exams.length : 0,
+      syncBatchStarted: batch.started,
+      syncBatchDone: batch.done,
+      syncBatchTotal: batch.total,
+      syncRemaining: batch.remaining,
+      syncBatchSize: SYNC_BATCH_EXAMS,
     };
   }
 
@@ -554,12 +680,20 @@ export function createZhixueService() {
    *   - 插件离线 → 不改模式，只把 pluginOnline 置为 false（离线照常看缓存）
    * 返回 { online, loggedIn, student }
    */
-  async function refreshFromPlugin() {
-    const pong = await client.ping();
-    if (!pong) {
-      if (state.pluginOnline) patchState({ pluginOnline: false });
-      return { online: false, loggedIn: state.mode === 'online', student: state.student };
+  async function refreshFromPlugin(force) {
+    const now = Date.now();
+    if (!force && pluginStatusCache && now - pluginStatusAt < PLUGIN_STATUS_TTL_MS) {
+      return pluginStatusCache;
     }
+    if (pluginStatusPromise) return pluginStatusPromise;
+    pluginStatusPromise = (async () => {
+      const pong = await client.ping();
+      if (!pong) {
+        if (state.pluginOnline) patchState({ pluginOnline: false });
+        pluginStatusCache = { online: false, loggedIn: state.mode === 'online', student: state.student };
+        pluginStatusAt = Date.now();
+        return pluginStatusCache;
+      }
     const loggedIn = Boolean(pong.loggedIn);
     const student = loggedIn ? normalizeStudent(pong.student) : null;
     if (loggedIn && student) {
@@ -583,7 +717,9 @@ export function createZhixueService() {
         await saveSession();
       }
       notify();
-      return { online: true, loggedIn: true, student };
+      pluginStatusCache = { online: true, loggedIn: true, student };
+      pluginStatusAt = Date.now();
+      return pluginStatusCache;
     }
     if (!loggedIn) {
       if (state.mode === 'online') {
@@ -595,7 +731,13 @@ export function createZhixueService() {
         patchState({ pluginOnline: true });
       }
     }
-    return { online: true, loggedIn: false, student: null };
+    pluginStatusCache = { online: true, loggedIn: false, student: null };
+    pluginStatusAt = Date.now();
+    return pluginStatusCache;
+    })().finally(() => {
+      pluginStatusPromise = null;
+    });
+    return pluginStatusPromise;
   }
 
   async function loginDemo() {
@@ -614,6 +756,8 @@ export function createZhixueService() {
       }
     }
     await clearCache();
+    pluginStatusCache = null;
+    pluginStatusAt = 0;
     state = Object.assign({}, state, { mode: 'guest', student: null, loginName: '' });
     await saveSession();
     notify();
@@ -623,46 +767,119 @@ export function createZhixueService() {
   function needsSync() {
     if (state.mode !== 'online') return false;
     if (!cache || !cache.syncedAt) return true;
+    // 旧版本只缓存了最近 1 场考试的文字详情，升级后自动补全其余考试。
+    if (cache.detailsVersion !== DETAIL_CACHE_VERSION) return true;
     return Date.now() - cache.syncedAt > SYNC_STALE_MS;
   }
 
   /**
-   * 同步全部成绩：拉考试列表，再逐场拉报告并落盘。
+   * 分批同步成绩：每批最多 10 场，逐场拉报告与该场小题分并落盘。
    * 进度通过 state.syncing / syncDone / syncTotal 暴露，页面 subscribe 即可更新。
-   * 返回 { total, ok, failed, syncedAt }
+   * 返回 { total, ok, failed, remaining, doneInCycle, syncedAt }
    */
   function syncAll() {
     if (syncPromise) return syncPromise;
     if (state.mode !== 'online') return Promise.reject(new Error('请先登录学生账户'));
     syncPromise = (async () => {
       patchState({ syncing: true, syncDone: 0, syncTotal: 0 });
+      const oldCacheSnapshot = cache;
+      let completedInRun = 0;
       try {
         const res = await client.request('exams', {}, 25000);
         const list = normalizeExamList(res && res.exams).slice(0, MAX_CACHED_EXAMS);
-        const oldReports = cache && cache.reports ? cache.reports : {};
+        const old = cache || {};
+        const oldReports = old.reports || {};
         const reports = {};
         for (let i = 0; i < list.length; i++) {
           const id = list[i].id;
           if (oldReports[id]) reports[id] = oldReports[id];
         }
-        const old = cache || {};
+        let previousDone = [];
+        if (old.syncBatch && Array.isArray(old.syncBatch.done)) {
+          const valid = {};
+          for (let i = 0; i < list.length; i++) valid[String(list[i].id)] = 1;
+          for (let i = 0; i < old.syncBatch.done.length; i++) {
+            const id = String(old.syncBatch.done[i]);
+            if (valid[id] && previousDone.indexOf(id) < 0) previousDone.push(id);
+          }
+        }
+        // 已同步的考试一直保留并叠加；全部同步完后再次点击只刷新最近 10 场，不清空已有列表。
+        const allSynced = list.length > 0 && previousDone.length >= list.length;
+        const cycleAt = previousDone.length > 0 && old.syncBatch && old.syncBatch.cycleAt
+          ? old.syncBatch.cycleAt
+          : Date.now();
+        const doneIds = previousDone.slice();
+        const batchExams = [];
+        if (allSynced) {
+          for (let i = 0; i < list.length && batchExams.length < SYNC_BATCH_EXAMS; i++) {
+            batchExams.push(list[i]);
+          }
+        } else {
+          for (let i = 0; i < list.length && batchExams.length < SYNC_BATCH_EXAMS; i++) {
+            if (doneIds.indexOf(String(list[i].id)) < 0) batchExams.push(list[i]);
+          }
+        }
+        const doneSet0 = {};
+        for (let i = 0; i < doneIds.length; i++) doneSet0[doneIds[i]] = 1;
+        const visible0 = list.filter((e) => doneSet0[String(e.id)]);
         cache = {
           v: CACHE_VERSION,
           account: accountKey(state.student),
           syncedAt: old.syncedAt || 0,
+          detailsVersion: old.detailsVersion || 0,
           examsAt: Date.now(),
-          exams: list,
+          exams: visible0,
           reports,
           checksheets: old.checksheets || {},
-          errorbooks: old.errorbooks || {},
+          errorbooks: {},
+          detailSkip: old.detailSkip || {},
           homeworks: old.homeworks || null,
+          syncBatch: { cycleAt, done: doneIds.slice(), total: list.length },
         };
-        await saveCache();
-        patchState({ pluginOnline: true, syncDone: 0, syncTotal: list.length });
+        patchState({ pluginOnline: true, syncDone: 0, syncTotal: batchExams.length });
+
+        if (batchExams.length === 0) {
+          const syncedAt = Date.now();
+          cache = Object.assign({}, cache, {
+            exams: [],
+            syncedAt,
+            syncBatch: { cycleAt, done: doneIds.slice(), total: list.length },
+          });
+          await saveCache();
+          return {
+            total: 0,
+            ok: 0,
+            failed: 0,
+            batchTotal: list.length,
+            doneInCycle: doneIds.length,
+            remaining: 0,
+            hasMore: false,
+            homeworks: false,
+            details: { total: 0, ok: 0, failed: 0, skipped: 0 },
+            images: { total: 0, ok: 0, failed: 0, skipped: true },
+            syncedAt,
+          };
+        }
+
         let ok = 0;
         let failed = 0;
-        for (let i = 0; i < list.length; i++) {
-          const exam = list[i];
+        let detailTotal = 0;
+        let detailOk = 0;
+        let detailFailed = 0;
+        let detailSkipped = 0;
+        const prefetchBase = Date.now();
+        const taskKeyOf = (kind, examId, paperId) => kind + '|' + String(examId) + '|' + String(paperId);
+        let budgetWarned = false;
+
+        const visibleExams = () => {
+          const set = {};
+          for (let i = 0; i < doneIds.length; i++) set[doneIds[i]] = 1;
+          return list.filter((e) => set[String(e.id)]);
+        };
+
+        for (let i = 0; i < batchExams.length; i++) {
+          const exam = batchExams[i];
+          let rep = null;
           try {
             const r = await client.request(
               'report',
@@ -670,26 +887,191 @@ export function createZhixueService() {
               20000
             );
             if (r && r.report) {
-              reports[exam.id] = normalizeReport(r.report, exam);
+              rep = normalizeReport(r.report, exam);
+              reports[exam.id] = rep;
               ok += 1;
             } else {
               failed += 1;
             }
           } catch (e) {
+            if (isConnectionError(e)) {
+              throw e;
+            }
             failed += 1;
           }
-          if (cache) {
+          if (rep) {
             cache = Object.assign({}, cache, { reports });
+            const subs = Array.isArray(rep.subjects) ? rep.subjects : [];
+            for (let j = 0; j < subs.length; j++) {
+              const subj = subs[j];
+              if (!subj) continue;
+              if (!subj.paperId) {
+                try {
+                  await ensureSubjectPaper(exam.id, subj);
+                } catch (e) {
+                  if (isConnectionError(e)) {
+                    await saveCache();
+                    throw e;
+                  }
+                }
+              }
+              if (!subj.paperId) continue;
+              const key = String(exam.id) + '|' + String(subj.paperId);
+              const sheetTaskKey = taskKeyOf('checksheet', exam.id, subj.paperId);
+              const skipMap = (cache && cache.detailSkip) || {};
+              if ((cache && cache.checksheets && cache.checksheets[key]) || skipMap[sheetTaskKey]) continue;
+              detailTotal += 1;
+              const meta = {
+                subjectName: subj.name,
+                examName: rep.examName || exam.name,
+                fetchedAt: prefetchBase - i * 1000 - j,
+              };
+              const fetchOne = async () => {
+                await getChecksheet(exam.id, subj.paperId, meta, true, true);
+              };
+              try {
+                try {
+                  await fetchOne();
+                  detailOk += 1;
+                } catch (e) {
+                  if (isConnectionError(e)) {
+                    await saveCache();
+                    throw e;
+                  }
+                  // 偶发接口失败重试一次，尽量把离线文字缓存补齐
+                  await fetchOne();
+                  detailOk += 1;
+                }
+              } catch (e) {
+                if (isConnectionError(e)) {
+                  await saveCache();
+                  throw e;
+                }
+                detailFailed += 1;
+              }
+            }
+          }
+          if (rep) {
+            if (doneIds.indexOf(String(exam.id)) < 0) doneIds.push(String(exam.id));
+            completedInRun += 1;
+            cache = Object.assign({}, cache, {
+              exams: visibleExams(),
+              reports,
+              syncBatch: { cycleAt, done: doneIds.slice(), total: list.length },
+            });
             await saveCache();
           }
           patchState({ syncDone: i + 1 });
+
+          if (!budgetWarned && i + 1 < batchExams.length) {
+            const cacheLen = cache ? JSON.stringify(cache).length : 0;
+            if (cacheLen > MAX_CACHE_CHARS * 0.9) {
+              budgetWarned = true;
+              const skip = Object.assign({}, (cache && cache.detailSkip) || {});
+              for (let k = i + 1; k < batchExams.length; k++) {
+                const ex = batchExams[k];
+                const rp = reports[ex.id];
+                if (!rp || !Array.isArray(rp.subjects)) continue;
+                for (let m = 0; m < rp.subjects.length; m++) {
+                  const s = rp.subjects[m];
+                  if (!s || !s.paperId) continue;
+                  const sk = taskKeyOf('checksheet', ex.id, s.paperId);
+                  const itemKey = String(ex.id) + '|' + String(s.paperId);
+                  if (!skip[sk] && !(cache && cache.checksheets && cache.checksheets[itemKey])) {
+                    skip[sk] = 1;
+                    detailSkipped += 1;
+                  }
+                }
+              }
+              cache = Object.assign({}, cache, { detailSkip: skip });
+              await saveCache();
+            }
+          }
+        }
+
+        // 本批一场报告都没拿到（例如插件/接口临时失败）时保留同步前的列表，不能让可用缓存被清空。
+        if (ok === 0 && failed > 0 && oldCacheSnapshot) {
+          cache = oldCacheSnapshot;
+          try { await saveCache(); } catch (e4) {}
+          const oldBatch = oldCacheSnapshot.syncBatch || {};
+          const oldDone = Array.isArray(oldBatch.done) ? oldBatch.done : [];
+          const oldDoneSet = {};
+          for (let i = 0; i < oldDone.length; i++) oldDoneSet[String(oldDone[i])] = 1;
+          let oldRemaining = 0;
+          for (let i = 0; i < list.length; i++) {
+            if (!oldDoneSet[String(list[i].id)]) oldRemaining += 1;
+          }
+          return {
+            total: batchExams.length,
+            ok: 0,
+            failed,
+            batchTotal: list.length,
+            doneInCycle: oldDone.length,
+            remaining: oldRemaining,
+            hasMore: oldRemaining > 0,
+            homeworks: false,
+            details: { total: detailTotal, ok: detailOk, failed: detailFailed, skipped: detailSkipped },
+            images: { total: 0, ok: 0, failed: 0, skipped: true },
+            syncedAt: oldCacheSnapshot.syncedAt || 0,
+          };
+        }
+
+        // 在线作业列表随每批顺带刷新，离线时可以直接看。
+        let homeworksOk = false;
+        try {
+          const hw = await client.request('homeworks', {}, 30000);
+          if (cache) {
+            cache = Object.assign({}, cache, { homeworks: normalizeHomeworks(hw) });
+            await saveCache();
+          }
+          homeworksOk = true;
+        } catch (e) {
+          // 断连时中止同步，避免后面每个请求都卡超时
+          if (isConnectionError(e)) throw e;
+          // 作业拉取接口失败不影响成绩同步
+        }
+
+        const doneSet = {};
+        for (let i = 0; i < doneIds.length; i++) doneSet[doneIds[i]] = 1;
+        let remaining = 0;
+        for (let i = 0; i < list.length; i++) {
+          if (!doneSet[String(list[i].id)]) remaining += 1;
         }
         const syncedAt = Date.now();
         if (cache) {
-          cache = Object.assign({}, cache, { syncedAt, reports });
+          cache = Object.assign({}, cache, {
+            exams: visibleExams(),
+            syncedAt,
+            detailsVersion: DETAIL_CACHE_VERSION,
+            reports,
+            syncBatch: { cycleAt, done: doneIds.slice(), total: list.length },
+          });
           await saveCache();
         }
-        return { total: list.length, ok, failed, syncedAt };
+        return {
+          total: batchExams.length,
+          ok,
+          failed,
+          batchTotal: list.length,
+          doneInCycle: doneIds.length,
+          remaining,
+          hasMore: remaining > 0,
+          homeworks: homeworksOk,
+          details: { total: detailTotal, ok: detailOk, failed: detailFailed, skipped: detailSkipped },
+          images: { total: 0, ok: 0, failed: 0, skipped: true },
+          syncedAt,
+        };
+      } catch (e) {
+        // 还没完成任何一场就断连时恢复同步前的缓存，避免把原有离线列表清空。
+        if (completedInRun === 0 && oldCacheSnapshot) cache = oldCacheSnapshot;
+        if (cache) {
+          try {
+            await saveCache();
+          } catch (e3) {
+            // 忽略保存失败，保留原始错误
+          }
+        }
+        throw connectionAwareError(e, '当前离线，暂不能同步；连接手机后再试');
       } finally {
         patchState({ syncing: false });
         syncPromise = null;
@@ -718,7 +1100,7 @@ export function createZhixueService() {
     } catch (e) {
       const c = cachedExamList();
       if (c.length) return c;
-      throw e;
+      throw connectionAwareError(e, '当前离线，还没有缓存考试列表；连接手机同步一次即可');
     }
   }
 
@@ -763,14 +1145,14 @@ export function createZhixueService() {
       return decorateReport(rep);
     } catch (e) {
       if (rawCached) return decorateReport(rawCached);
-      throw e;
+      throw connectionAwareError(e, '当前离线，这场考试的报告还没缓存；连接手机同步一次即可');
     }
   }
 
   /**
    * 离线趋势：每科各自和「更早的、同科且同满分的上一场考试」比较
    * （22/60 不会去和 62/100 直接相减）；
-   * 总分/排名只有在更早的考试与当前考试科目完全一致、总分满分一致时才比较，
+   * 总分只有在更早的考试与当前考试科目完全一致、总分满分一致时才比较，
    * 避免拿 6 科总分去和单科周测比。
    * 没有任何可比数据时返回 null。
    * （demo 模式也用内置的 4 场演示考试计算，方便在模拟器里看效果）
@@ -821,8 +1203,6 @@ export function createZhixueService() {
       prevName: '',
       prevDate: '',
       totalDelta: null,
-      rankDelta: null,
-      gradeRankDelta: null,
       bestSub: null,
       worstSub: null,
       subjectDeltas: {},
@@ -869,7 +1249,7 @@ export function createZhixueService() {
       }
     }
 
-    // 2) 总分 / 排名：只和上一场「科目集合完全相同、且总分满分相同」的考试比；
+    // 2) 总分：只和上一场「科目集合完全相同、且总分满分相同」的考试比；
     //    单科考试只沿用第 1 步找到的同一场基线，绝不另找一场导致总分与单科基线打架。
     const curKey = subjectSetKey(cur);
     if (curKey) {
@@ -880,12 +1260,6 @@ export function createZhixueService() {
           const prevTotal = numOrNull(older.totalScore);
           if (curTotal !== null && prevTotal !== null) {
             trend.totalDelta = Math.round((curTotal - prevTotal) * 10) / 10;
-          }
-          if (numOrNull(cur.classRank) && numOrNull(older.classRank)) {
-            trend.rankDelta = older.classRank - cur.classRank;
-          }
-          if (numOrNull(cur.gradeRank) && numOrNull(older.gradeRank)) {
-            trend.gradeRankDelta = older.gradeRank - cur.gradeRank;
           }
         }
       } else {
@@ -900,12 +1274,6 @@ export function createZhixueService() {
           const prevTotal = numOrNull(older.totalScore);
           if (curTotal !== null && prevTotal !== null) {
             trend.totalDelta = Math.round((curTotal - prevTotal) * 10) / 10;
-          }
-          if (numOrNull(cur.classRank) && numOrNull(older.classRank)) {
-            trend.rankDelta = older.classRank - cur.classRank; // 正数 = 名次前进
-          }
-          if (numOrNull(cur.gradeRank) && numOrNull(older.gradeRank)) {
-            trend.gradeRankDelta = older.gradeRank - cur.gradeRank;
           }
           break;
         }
@@ -1022,7 +1390,7 @@ export function createZhixueService() {
     return cache.checksheets[key] || null;
   }
 
-  async function getChecksheet(examId, paperId, meta, force) {
+  async function getChecksheet(examId, paperId, meta, force, deferSave) {
     const id = String(examId || '');
     let pid = String(paperId || '');
     const m = meta || {};
@@ -1066,11 +1434,11 @@ export function createZhixueService() {
       if (cache) {
         const checksheets = addLimitedDetail(cache.checksheets, key, sheet);
         cache = Object.assign({}, cache, { checksheets });
-        await saveCache();
+        if (!deferSave) await saveCache();
       }
       return sheet;
     } catch (e) {
-      throw e;
+      throw connectionAwareError(e, '当前离线，这科的小题分还没缓存；连接手机同步一次即可离线查看');
     }
   }
 
@@ -1080,7 +1448,7 @@ export function createZhixueService() {
     return cache.errorbooks[key] || null;
   }
 
-  async function getErrorbook(examId, paperId, meta, force) {
+  async function getErrorbook(examId, paperId, meta, force, deferSave) {
     const id = String(examId || '');
     let pid = String(paperId || '');
     const m = meta || {};
@@ -1124,11 +1492,11 @@ export function createZhixueService() {
       if (cache) {
         const errorbooks = addLimitedDetail(cache.errorbooks, key, book);
         cache = Object.assign({}, cache, { errorbooks });
-        await saveCache();
+        if (!deferSave) await saveCache();
       }
       return book;
     } catch (e) {
-      throw e;
+      throw connectionAwareError(e, '当前离线，这科错题还没缓存；连接手机同步一次即可离线查看');
     }
   }
 
@@ -1151,8 +1519,19 @@ export function createZhixueService() {
       }
       return data;
     } catch (e) {
-      throw e;
+      throw connectionAwareError(e, '当前离线，作业列表还没缓存；连接手机同步一次即可离线查看');
     }
+  }
+
+  function isConnectionError(err) {
+    const msg = String((err && err.message) || err || '');
+    return /连接|蓝牙|未就绪|无响应|Interconnect|断开|未连接/i.test(msg);
+  }
+
+  // 离线时若缓存缺失，不把「蓝牙未就绪」这类底层报错直接甩给用户。
+  function connectionAwareError(err, friendlyMessage) {
+    if (isConnectionError(err)) return new Error(friendlyMessage);
+    return err;
   }
 
   return {

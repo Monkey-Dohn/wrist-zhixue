@@ -1,6 +1,6 @@
 [package]
 name = "wrist-zhixue-plugin"
-version = "0.3.10"
+version = "0.3.19"
 edition = "2024"
 
 [lib]
@@ -14,6 +14,7 @@ waki = "0.5.1"
 md-5 = "0.10.6"
 num-bigint = "0.4"
 num-traits = "0.2"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [profile.release]
 lto = true

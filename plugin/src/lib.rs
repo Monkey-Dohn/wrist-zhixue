@@ -47,7 +47,7 @@ use waki::{Client as HttpClient, Method as HttpMethod};
 /// 手环端快应用的包名（与 src/manifest.json 的 package 一致）
 const PACKAGE_NAME: &str = "com.wrist.zhixue";
 const PROTOCOL_VERSION: u64 = 1;
-const PLUGIN_VERSION: &str = "0.3.10";
+const PLUGIN_VERSION: &str = "0.3.19";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// 智学网 Web 端固定的盐值：authtoken = md5(guid + timestamp + SALT)
 const AUTH_SALT: &str = "iflytek!@#123student";
@@ -104,8 +104,8 @@ struct AppState {
     registered_count: usize,
     render_width: u32,
     render_height: u32,
-    sheet_title: String,
-    sheet_images: Vec<String>,
+    /// 最近发给手环的压缩图片缓存：(原始 URL, JPEG 字节, 宽, 高)
+    image_cache: Vec<(String, Vec<u8>, u32, u32)>,
     error: Option<String>,
 }
 
@@ -132,8 +132,7 @@ fn state() -> &'static Mutex<AppState> {
             registered_count: 0,
             render_width: 360,
             render_height: 760,
-            sheet_title: String::new(),
-            sheet_images: Vec::new(),
+            image_cache: Vec::new(),
             error: None,
         })
     })
@@ -200,6 +199,20 @@ fn render_current() {
     }
 }
 
+// 手环批量预取小题分/错题时，每个请求都整页重绘插件页会明显拖慢响应；
+// 数据请求引起的状态刷新最多每秒一次，登录/退出/按钮操作仍即时重绘。
+static LAST_REQUEST_RENDER_MS: AtomicU64 = AtomicU64::new(0);
+
+fn render_request_progress() {
+    let now = now_ms() as u64;
+    let prev = LAST_REQUEST_RENDER_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < 1000 {
+        return;
+    }
+    LAST_REQUEST_RENDER_MS.store(now, Ordering::Relaxed);
+    render_current();
+}
+
 fn render(element_id: &str) {
     // 未登录且还没取过验证码时先取一张图形验证码（阻塞很短，只在首次打开/退出登录后发生）。
     let need_captcha = with_state(|s| {
@@ -230,8 +243,6 @@ fn render(element_id: &str) {
 
     let (account_input, password_input, captcha_input, captcha_url) =
         with_state(|s| (s.account_input.clone(), s.password_input.clone(), s.captcha_input.clone(), s.captcha_url.clone()));
-    let (sheet_title, sheet_images) =
-        with_state(|s| (s.sheet_title.clone(), s.sheet_images.clone()));
 
     // 输入框用非受控的 default-value：前端 input 渲染器只有在插件重新 render 时才更新
     // value，受控 value 会让每次按键立刻被重置成空串，表现为「输不进去」。
@@ -320,7 +331,7 @@ fn render(element_id: &str) {
         .gap(12)
         .width_full()
         .child(label("智学网账号登录", C_ACCENT, 19))
-        .child(label("输入账号密码和图形验证码登录，手环即可同步学情报告、小题分、答题卡、错题本和作业", C_MUTED, 12))
+        .child(label("输入账号密码和图形验证码登录，手环即可同步学情报告、小题分和在线作业", C_MUTED, 12))
         .child(account_box)
         .child(password_box)
         .child(captcha_row)
@@ -337,7 +348,7 @@ fn render(element_id: &str) {
         .gap(4)
         .child(label("腕上智学网助手", C_ACCENT, 22))
         .child(label(
-            "把智学网学情报告、小题分、答题卡、错题本和作业同步到小米手环上的「腕上智学网」",
+            "把智学网学情报告、小题分和在线作业同步到小米手环上的「腕上智学网」",
             C_MUTED,
             12,
         ))
@@ -426,46 +437,6 @@ fn render(element_id: &str) {
     root = root.child(status_card);
     if session_info.is_some() {
         root = root.child(action_row);
-    }
-
-    if session_info.is_some() && !sheet_images.is_empty() {
-        let shown = sheet_images.len().min(6);
-        let mut sheet_card = Element::new(ElementType::Div, None)
-            .flex()
-            .flex_direction(FlexDirection::Column)
-            .gap(8)
-            .padding(14)
-            .radius(16)
-            .bg(C_CARD_BG)
-            .border(1, C_CARD_BORDER)
-            .width_full()
-            .child(label("最近查看的答题卡", C_ACCENT, 15))
-            .child(label(
-                format!(
-                    "{} · 共 {} 页{}",
-                    if sheet_title.is_empty() { "答题卡" } else { sheet_title.as_str() },
-                    sheet_images.len(),
-                    if sheet_images.len() > shown { "（显示前 6 页）" } else { "" }
-                ),
-                C_MUTED,
-                12,
-            ));
-        for (idx, url) in sheet_images.iter().take(shown).enumerate() {
-            let alt = format!("答题卡第 {} 页", idx + 1);
-            sheet_card = sheet_card
-                .child(label(format!("第 {} 页", idx + 1), C_BODY, 12))
-                .child(
-                    Element::new(ElementType::Image, Some(url))
-                        .prop("src", url)
-                        .prop("alt", &alt)
-                        .width_full()
-                        .height(480)
-                        .radius(12)
-                        .border(1, C_BORDER)
-                        .bg("#FFFFFF"),
-                );
-        }
-        root = root.child(sheet_card);
     }
 
     if let Some((ok, text)) = notice {
@@ -792,45 +763,722 @@ fn parse_embedded_json(v: &Value) -> Value {
 }
 
 fn decode_basic_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
+    let basic = s
+        .replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&apos;", "'")
-        .replace("&amp;", "&")
+        .replace("&amp;", "&");
+    if !basic.contains("&#") {
+        return basic;
+    }
+    let chars: Vec<char> = basic.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '&' && i + 2 < chars.len() && chars[i + 1] == '#' {
+            let mut j = i + 2;
+            let hex = j < chars.len() && (chars[j] == 'x' || chars[j] == 'X');
+            if hex {
+                j += 1;
+            }
+            let start = j;
+            while j < chars.len() && if hex { chars[j].is_ascii_hexdigit() } else { chars[j].is_ascii_digit() } {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == ';' && j > start {
+                let digits: String = chars[start..j].iter().collect();
+                let code = u32::from_str_radix(&digits, if hex { 16 } else { 10 }).ok();
+                if let Some(ch) = code.and_then(char::from_u32) {
+                    out.push(ch);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------- 公式转可读文本
+// 手环屏幕放不下公式图片，且旧版直接剥掉 HTML 标签会把公式整个丢掉。
+// 这里把 MathML、LaTeX（含 data-latex / data-tex / 公式 img 的 alt）尽量转成
+// 纯文本数学写法，例如 \frac{a}{b} -> (a)/(b)、x^{2} -> x^2、\sqrt{x} -> √(x)。
+
+fn find_tag_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == '>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_tag_name(tag_content: &str) -> (String, bool) {
+    let t = tag_content.trim();
+    let closing = t.starts_with('/');
+    let s = if closing { &t[1..] } else { t };
+    let raw = s
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = raw.rsplit(':').next().unwrap_or("").to_string();
+    (name, closing)
+}
+
+fn parse_tag_attrs(tag_content: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = tag_content.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    while i < len && !chars[i].is_whitespace() && chars[i] != '/' {
+        i += 1;
+    }
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    while i < len {
+        while i < len && (chars[i].is_whitespace() || chars[i] == '/') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let name_start = i;
+        while i < len && !chars[i].is_whitespace() && chars[i] != '=' && chars[i] != '/' {
+            i += 1;
+        }
+        let name: String = chars[name_start..i].iter().collect::<String>().to_ascii_lowercase();
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < len && chars[i] == '=' {
+            i += 1;
+            while i < len && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if i < len && (chars[i] == '"' || chars[i] == '\'') {
+                let q = chars[i];
+                i += 1;
+                let value_start = i;
+                while i < len && chars[i] != q {
+                    i += 1;
+                }
+                value = chars[value_start..i].iter().collect();
+                if i < len {
+                    i += 1;
+                }
+            } else {
+                let value_start = i;
+                while i < len && !chars[i].is_whitespace() && chars[i] != '/' {
+                    i += 1;
+                }
+                value = chars[value_start..i].iter().collect();
+            }
+        }
+        if !name.is_empty() {
+            attrs.push((name, value));
+        }
+    }
+    attrs
+}
+
+#[derive(Debug)]
+enum MNode {
+    Text(String),
+    El(String, Vec<MNode>),
+}
+
+fn parse_m_nodes(chars: &[char], pos: &mut usize, stop: Option<&str>) -> Vec<MNode> {
+    let mut nodes: Vec<MNode> = Vec::new();
+    while *pos < chars.len() {
+        if chars[*pos] != '<' {
+            let start = *pos;
+            while *pos < chars.len() && chars[*pos] != '<' {
+                *pos += 1;
+            }
+            let raw: String = chars[start..*pos].iter().collect();
+            if !raw.trim().is_empty() {
+                nodes.push(MNode::Text(decode_basic_entities(&raw)));
+            }
+            continue;
+        }
+        if *pos + 1 < chars.len() && chars[*pos + 1] == '/' {
+            let start = *pos + 2;
+            let mut j = start;
+            while j < chars.len() && chars[j] != '>' {
+                j += 1;
+            }
+            let name = chars[start..j].iter().collect::<String>().trim().to_ascii_lowercase();
+            *pos = if j < chars.len() { j + 1 } else { chars.len() };
+            if let Some(st) = stop {
+                if name == st {
+                    break;
+                }
+            }
+            continue;
+        }
+        let Some(tag_end) = find_tag_end(chars, *pos) else {
+            let rest: String = chars[*pos..].iter().collect();
+            nodes.push(MNode::Text(rest));
+            break;
+        };
+        let tag: String = chars[*pos + 1..tag_end].iter().collect();
+        let trimmed = tag.trim();
+        let self_closing = trimmed.ends_with('/');
+        let (name, _) = extract_tag_name(&tag);
+        let children = if self_closing || name == "mspace" || name == "mprescripts" || name == "none" {
+            *pos = tag_end + 1;
+            Vec::new()
+        } else {
+            *pos = tag_end + 1;
+            parse_m_nodes(chars, pos, Some(&name))
+        };
+        nodes.push(MNode::El(name, children));
+    }
+    nodes
+}
+
+fn m_plain_text(nodes: &[MNode]) -> String {
+    let mut out = String::new();
+    for n in nodes {
+        match n {
+            MNode::Text(t) => out.push_str(t),
+            MNode::El(_, ch) => out.push_str(&m_plain_text(ch)),
+        }
+    }
+    out
+}
+
+fn wrap_math_part(s: &str) -> String {
+    let t = s.trim();
+    if t.chars().count() <= 1 {
+        t.to_string()
+    } else {
+        format!("({t})")
+    }
+}
+
+fn render_m_nodes(nodes: &[MNode]) -> String {
+    let mut out = String::new();
+    for n in nodes {
+        out.push_str(&render_m_node(n));
+    }
+    out
+}
+
+fn render_m_node(node: &MNode) -> String {
+    match node {
+        MNode::Text(t) => t.clone(),
+        MNode::El(name, ch) => {
+            let c = |i: usize| ch.get(i).map(render_m_node).unwrap_or_default();
+            match name.as_str() {
+                "annotation" | "annotation-xml" | "mprescripts" | "none" => String::new(),
+                "mspace" => " ".to_string(),
+                "mi" | "mn" | "mo" | "mtext" | "ms" => m_plain_text(ch),
+                "mfrac" => format!("({})/({})", c(0), c(1)),
+                "msqrt" => format!("√({})", render_m_nodes(ch)),
+                "mroot" => format!("{}√({})", c(1), c(0)),
+                "msup" => format!("{}^{}", c(0), wrap_math_part(&c(1))),
+                "msub" => format!("{}_{}", c(0), wrap_math_part(&c(1))),
+                "msubsup" => format!("{}_{}^{}", c(0), wrap_math_part(&c(1)), wrap_math_part(&c(2))),
+                "mover" => format!("{}{}", c(0), c(1)),
+                "munder" => format!("{}_{}", c(0), c(1)),
+                "munderover" => format!("{}_{}^{}", c(0), c(1), c(2)),
+                "mtable" => {
+                    let mut lines: Vec<String> = Vec::new();
+                    for row in ch {
+                        let line = render_m_node(row);
+                        if !line.trim().is_empty() {
+                            lines.push(line.trim().to_string());
+                        }
+                    }
+                    lines.join("\n")
+                }
+                "mtr" => {
+                    let cells: Vec<String> = ch.iter().map(render_m_node).collect();
+                    cells.join("  ")
+                }
+                "mfenced" => {
+                    let inner: Vec<String> = ch.iter().map(render_m_node).collect();
+                    format!("({})", inner.join(","))
+                }
+                "semantics" => {
+                    // 优先用第一个可展示的 MathML 子节点，跳过后面的 annotation（LaTeX 源）
+                    let mut res = String::new();
+                    for sub in ch {
+                        if let MNode::El(n, _) = sub {
+                            if n == "annotation" || n == "annotation-xml" {
+                                continue;
+                            }
+                        }
+                        res.push_str(&render_m_node(sub));
+                        if !res.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    res
+                }
+                _ => render_m_nodes(ch),
+            }
+        }
+    }
+}
+
+fn parse_mathml(inner: &str) -> String {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut pos = 0usize;
+    let nodes = parse_m_nodes(&chars, &mut pos, None);
+    render_m_nodes(&nodes).trim().to_string()
+}
+
+fn skip_latex_spaces(chars: &[char], i: &mut usize) {
+    while *i < chars.len() && chars[*i].is_whitespace() {
+        *i += 1;
+    }
+}
+
+fn read_latex_group(chars: &[char], i: &mut usize) -> String {
+    skip_latex_spaces(chars, i);
+    if *i >= chars.len() {
+        return String::new();
+    }
+    if chars[*i] == '{' {
+        let mut depth = 1usize;
+        *i += 1;
+        let start = *i;
+        while *i < chars.len() {
+            if chars[*i] == '{' {
+                depth += 1;
+            } else if chars[*i] == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    let s: String = chars[start..*i].iter().collect();
+                    *i += 1;
+                    return s;
+                }
+            }
+            *i += 1;
+        }
+        return chars[start..].iter().collect();
+    }
+    let c = chars[*i];
+    *i += 1;
+    c.to_string()
+}
+
+fn latex_symbol(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "alpha" => "α", "beta" => "β", "gamma" => "γ", "Gamma" => "Γ",
+        "delta" => "δ", "Delta" => "Δ", "epsilon" | "varepsilon" => "ε",
+        "zeta" => "ζ", "eta" => "η", "theta" | "vartheta" => "θ", "Theta" => "Θ",
+        "iota" => "ι", "kappa" => "κ", "lambda" | "Lambda" => "λ", "mu" => "μ",
+        "nu" => "ν", "xi" | "Xi" => "ξ", "pi" => "π", "Pi" => "Π",
+        "rho" | "varrho" => "ρ", "sigma" | "Sigma" => "σ", "tau" => "τ",
+        "upsilon" | "Upsilon" => "υ", "phi" | "varphi" | "Phi" => "φ",
+        "chi" => "χ", "psi" | "Psi" => "ψ", "omega" => "ω", "Omega" => "Ω",
+        "times" => "×", "div" => "÷", "cdot" | "ast" => "·", "pm" => "±", "mp" => "∓",
+        "le" | "leq" | "leqslant" => "≤", "ge" | "geq" | "geqslant" => "≥",
+        "ne" | "neq" => "≠", "lt" => "<", "gt" => ">", "approx" => "≈",
+        "sim" => "∼", "simeq" => "≃", "equiv" => "≡", "propto" => "∝",
+        "infty" => "∞", "cdots" | "dots" | "ldots" => "…", "sum" => "Σ", "prod" => "Π",
+        "int" => "∫", "oint" => "∮", "partial" => "∂", "nabla" => "∇",
+        "forall" => "∀", "exists" => "∃", "in" => "∈", "notin" => "∉", "ni" => "∋",
+        "subset" => "⊂", "subseteq" => "⊆", "supset" => "⊃", "cup" => "∪", "cap" => "∩",
+        "emptyset" | "varnothing" => "∅", "and" => "∧", "or" => "∨", "neg" => "¬",
+        "to" | "rightarrow" => "→", "leftarrow" => "←", "Rightarrow" => "⇒",
+        "Leftarrow" => "⇐", "leftrightarrow" => "↔", "Leftrightarrow" => "⇔",
+        "uparrow" => "↑", "downarrow" => "↓", "perp" => "⊥", "parallel" => "∥",
+        "angle" => "∠", "triangle" => "△", "circ" => "∘", "degree" => "°",
+        "because" => "∵", "therefore" => "∴", "prime" => "′", "star" => "★",
+        "quad" | "qquad" | "space" => " ",
+        _ => return None,
+    })
+}
+
+fn latex_to_readable(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    let mut out = String::new();
+    while i < len {
+        let c = chars[i];
+        if c == '$' {
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            i += 1;
+            if i >= len {
+                break;
+            }
+            let n = chars[i];
+            if n.is_ascii_alphabetic() {
+                let start = i;
+                while i < len && chars[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                let cmd: String = chars[start..i].iter().collect();
+                match cmd.as_str() {
+                    "frac" | "dfrac" | "tfrac" | "cfrac" => {
+                        let a = read_latex_group(&chars, &mut i);
+                        let b = read_latex_group(&chars, &mut i);
+                        out.push_str(&format!("({})/({})", latex_to_readable(&a), latex_to_readable(&b)));
+                    }
+                    "sqrt" => {
+                        skip_latex_spaces(&chars, &mut i);
+                        let mut index = String::new();
+                        if i < len && chars[i] == '[' {
+                            i += 1;
+                            let s = i;
+                            while i < len && chars[i] != ']' {
+                                i += 1;
+                            }
+                            index = chars[s..i].iter().collect();
+                            if i < len {
+                                i += 1;
+                            }
+                        }
+                        let a = read_latex_group(&chars, &mut i);
+                        let body = latex_to_readable(&a);
+                        if index.trim().is_empty() {
+                            out.push_str(&format!("√({body})"));
+                        } else {
+                            out.push_str(&format!("{}√({body})", latex_to_readable(&index)));
+                        }
+                    }
+                    "text" | "textrm" | "textbf" | "textit" | "mathrm" | "mathbf"
+                    | "mathit" | "mathsf" | "mathtt" | "operatorname" | "mathcal"
+                    | "mathbb" | "boldsymbol" | "bm" => {
+                        let a = read_latex_group(&chars, &mut i);
+                        out.push_str(&latex_to_readable(&a));
+                    }
+                    "overline" | "bar" | "hat" | "widehat" | "tilde" | "widetilde" => {
+                        let a = read_latex_group(&chars, &mut i);
+                        let body = latex_to_readable(&a);
+                        out.push_str(&body);
+                        if cmd == "overline" || cmd == "bar" {
+                            out.push('‾');
+                        } else if cmd == "hat" || cmd == "widehat" {
+                            out.push('^');
+                        } else {
+                            out.push('~');
+                        }
+                    }
+                    "vec" => {
+                        let a = read_latex_group(&chars, &mut i);
+                        out.push_str(&latex_to_readable(&a));
+                        out.push('→');
+                    }
+                    "left" | "right" => {
+                        skip_latex_spaces(&chars, &mut i);
+                        if i < len {
+                            let d = chars[i];
+                            if d == '\\' {
+                                // \left\{ / \right\}
+                                i += 1;
+                                if i < len {
+                                    out.push(chars[i]);
+                                    i += 1;
+                                }
+                            } else {
+                                if d != '.' {
+                                    out.push(d);
+                                }
+                                i += 1;
+                            }
+                        }
+                    }
+                    "begin" | "end" => {
+                        let _ = read_latex_group(&chars, &mut i);
+                    }
+                    "limits" | "nolimits" | "displaystyle" | "textstyle" | "big"
+                    | "Big" | "bigg" | "Bigg" => {}
+                    _ => {
+                        if let Some(sym) = latex_symbol(&cmd) {
+                            out.push_str(sym);
+                        } else {
+                            // sin / cos / log / lim 等函数名按原样保留
+                            out.push_str(&cmd);
+                        }
+                    }
+                }
+            } else {
+                i += 1;
+                match n {
+                    '(' | ')' | '[' | ']' => {}
+                    '\\' => out.push('\n'),
+                    ',' | ';' | ':' | ' ' => out.push(' '),
+                    _ => out.push(n),
+                }
+            }
+            continue;
+        }
+        if c == '^' || c == '_' {
+            out.push(c);
+            i += 1;
+            skip_latex_spaces(&chars, &mut i);
+            if i < len && chars[i] == '{' {
+                let a = read_latex_group(&chars, &mut i);
+                let body = latex_to_readable(&a);
+                if a.chars().count() > 1 {
+                    out.push('(');
+                    out.push_str(&body);
+                    out.push(')');
+                } else {
+                    out.push_str(&body);
+                }
+            } else if i < len && chars[i] == '\\' {
+                let rest: String = chars[i..].iter().collect();
+                let converted = latex_to_readable(&rest);
+                let mut it = converted.chars();
+                if let Some(first) = it.next() {
+                    out.push(first);
+                    // 其余部分已在这里消费掉，避免下一轮重复输出
+                    out.push_str(it.as_str());
+                    i = len;
+                }
+            } else if i < len {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if c == '{' {
+            // 裸露的 LaTeX 分组括号不直接显示
+            let mut depth = 1usize;
+            i += 1;
+            let start = i;
+            while i < len {
+                if chars[i] == '{' {
+                    depth += 1;
+                } else if chars[i] == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let inner: String = chars[start..i.min(len)].iter().collect();
+            out.push_str(&latex_to_readable(&inner));
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '}' {
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// 跳过整个嵌套元素（用于丢弃 KaTeX 的视觉排版副本，避免公式重复显示）。
+/// 返回闭合标签 `>` 之后的位置；找不到闭合标签时返回输入末尾。
+fn skip_element(chars: &[char], content_start: usize, tag_name: &str) -> usize {
+    let len = chars.len();
+    let mut j = content_start;
+    let mut depth = 1usize;
+    while j < len {
+        if chars[j] == '<' {
+            if let Some(te) = find_tag_end(chars, j) {
+                let t: String = chars[j + 1..te].iter().collect();
+                let (nm, cl) = extract_tag_name(&t);
+                if nm == tag_name {
+                    if cl {
+                        depth -= 1;
+                        if depth == 0 {
+                            return te + 1;
+                        }
+                    } else if !t.trim_end().ends_with('/') {
+                        depth += 1;
+                    }
+                }
+                j = te + 1;
+                continue;
+            }
+        }
+        j += 1;
+    }
+    len
+}
+
+fn expand_math_html(html: &str) -> String {
+    let chars: Vec<char> = html.chars().collect();
+    let len = chars.len();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < len {
+        if chars[i] != '<' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let Some(tag_end) = find_tag_end(&chars, i) else {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        let tag_content: String = chars[i + 1..tag_end].iter().collect();
+        let (name, closing) = extract_tag_name(&tag_content);
+        if name == "math" && !closing {
+            // 找配对的 </math>，整段交给 MathML 解析
+            let mut j = tag_end + 1;
+            let mut close_range: Option<(usize, usize)> = None;
+            while j < len {
+                if chars[j] == '<' {
+                    if let Some(te) = find_tag_end(&chars, j) {
+                        let t: String = chars[j + 1..te].iter().collect();
+                        let (nm, cl) = extract_tag_name(&t);
+                        if cl && nm == "math" {
+                            close_range = Some((j, te));
+                            break;
+                        }
+                        j = te + 1;
+                        continue;
+                    }
+                }
+                j += 1;
+            }
+            if let Some((cs, ce)) = close_range {
+                let inner: String = chars[tag_end + 1..cs].iter().collect();
+                let text = parse_mathml(&inner);
+                if !text.is_empty() {
+                    out.push(' ');
+                    out.push_str(&text);
+                    out.push(' ');
+                }
+                i = ce + 1;
+                continue;
+            }
+            i = tag_end + 1;
+            continue;
+        }
+        if !closing {
+            let attrs = parse_tag_attrs(&tag_content);
+            let attr = |key: &str| -> String {
+                attrs
+                    .iter()
+                    .find(|(n, _)| n == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            // KaTeX 同时输出 MathML（已转成可读文本）和视觉排版副本，
+            // 后者剥标签后会变成一长串重复符号，整块跳过。
+            let cls = attr("class").to_ascii_lowercase();
+            if cls.split_whitespace().any(|c| c == "katex-html") {
+                i = skip_element(&chars, tag_end + 1, &name);
+                continue;
+            }
+            let mut tex = String::new();
+            for key in ["data-latex", "data-tex", "data-formula", "latex"] {
+                let v = attr(key);
+                if !v.trim().is_empty() {
+                    tex = v;
+                    break;
+                }
+            }
+            if tex.trim().is_empty() {
+                let hint = format!(
+                    "{} {} {} {}",
+                    attr("class"),
+                    attr("src"),
+                    attr("data-w-e-type"),
+                    attr("type")
+                )
+                .to_ascii_lowercase();
+                let is_formula_hint = hint.contains("formula")
+                    || hint.contains("latex")
+                    || hint.contains("math")
+                    || hint.contains("kfformula");
+                if is_formula_hint {
+                    for key in ["data-value", "alt", "title", "aria-label"] {
+                        let v = attr(key);
+                        if !v.trim().is_empty() {
+                            tex = v;
+                            break;
+                        }
+                    }
+                    if tex.trim().is_empty() && name == "img" {
+                        out.push_str(" [公式] ");
+                    }
+                }
+            }
+            if !tex.trim().is_empty() {
+                let decoded = decode_basic_entities(&tex);
+                let readable = latex_to_readable(&decoded);
+                if !readable.trim().is_empty() {
+                    out.push(' ');
+                    out.push_str(&readable);
+                    out.push(' ');
+                }
+            }
+        }
+        // 原标签保留，后续仍按块级标签换行、忽略其余标签
+        out.push('<');
+        out.push_str(&tag_content);
+        out.push('>');
+        i = tag_end + 1;
+    }
+    out
 }
 
 /// 把题目/解析里常见的 HTML 片段变成手环能直接显示的纯文本。
 fn html_to_text(html: &str) -> String {
+    let expanded = expand_math_html(html);
     let mut out = String::new();
-    let mut in_tag = false;
-    let mut tag = String::new();
-    for ch in html.chars() {
+    let mut chars = expanded.chars().peekable();
+    while let Some(ch) = chars.next() {
         if ch == '<' {
-            in_tag = true;
-            tag.clear();
-            continue;
-        }
-        if in_tag {
-            if ch == '>' {
-                in_tag = false;
-                let low = tag.to_ascii_lowercase();
-                let is_block = low.starts_with("br")
-                    || low.starts_with("p")
-                    || low.starts_with("/p")
-                    || low.starts_with("div")
-                    || low.starts_with("/div")
-                    || low.starts_with("li")
-                    || low.starts_with("/li")
-                    || low.starts_with("tr")
-                    || low.starts_with("/tr");
-                if is_block && !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
+            let mut tag = String::new();
+            let mut quote: Option<char> = None;
+            while let Some(c) = chars.next() {
+                if let Some(q) = quote {
+                    if c == q {
+                        quote = None;
+                    }
+                    continue;
                 }
-                tag.clear();
-            } else if tag.len() < 64 {
-                tag.push(ch);
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    continue;
+                }
+                if c == '>' {
+                    break;
+                }
+                if tag.len() < 64 {
+                    tag.push(c);
+                }
+            }
+            let low = tag.to_ascii_lowercase();
+            let is_block = low.starts_with("br")
+                || low.starts_with("p")
+                || low.starts_with("/p")
+                || low.starts_with("div")
+                || low.starts_with("/div")
+                || low.starts_with("li")
+                || low.starts_with("/li")
+                || low.starts_with("tr")
+                || low.starts_with("/tr");
+            if is_block && !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
             }
             continue;
         }
@@ -843,8 +1491,13 @@ fn html_to_text(html: &str) -> String {
         }
     }
     let decoded = decode_basic_entities(&out);
+    let normalized = if decoded.contains('\\') || decoded.contains('$') {
+        latex_to_readable(&decoded)
+    } else {
+        decoded
+    };
     let mut lines: Vec<String> = Vec::new();
-    for line in decoded.lines() {
+    for line in normalized.lines() {
         let t = line.trim();
         if !t.is_empty() {
             lines.push(t.to_string());
@@ -1126,6 +1779,48 @@ fn http_text(
     Err("网络请求重定向次数过多".into())
 }
 
+fn http_bytes_get(
+    url: &str,
+    jar: &mut CookieJar,
+    referer: &str,
+    accept: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let mut cur_url = url.to_string();
+    for _hop in 0..4 {
+        let ck = jar.header();
+        let mut req = HttpClient::new()
+            .request(HttpMethod::Get, &cur_url)
+            .connect_timeout(Duration::from_secs(15))
+            .header("User-Agent", UA)
+            .header("Accept", accept)
+            .header("Referer", referer);
+        if !ck.is_empty() {
+            req = req.header("Cookie", &ck);
+        }
+        let resp = req.send().map_err(|e| format!("网络请求失败：{e}"))?;
+        jar.store_response(&resp);
+        let status = resp.status_code();
+        let loc = resp
+            .headers()
+            .get_all("location")
+            .iter()
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let bytes = resp.body().map_err(|e| format!("读取响应失败：{e}"))?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(l) = loc {
+                if !l.is_empty() {
+                    cur_url = resolve_redirect_url(&cur_url, &l);
+                    continue;
+                }
+            }
+        }
+        return Ok((status, bytes));
+    }
+    Err("网络请求重定向次数过多".into())
+}
+
 fn parse_clean_json(body: &str) -> Result<Value, String> {
     let start = body.find('{').ok_or_else(|| "登录接口返回内容异常".to_string())?;
     let end = body.rfind('}').ok_or_else(|| "登录接口返回内容异常".to_string())?;
@@ -1279,6 +1974,31 @@ fn refresh_captcha_inner() -> Result<(), String> {
     } else if cap_url.starts_with("http://") {
         cap_url = cap_url.replacen("http://", "https://", 1);
     }
+    // AstroBox 的插件 WebView 直接加载 open.changyan.com 的远程图片可能被拦或丢 Referer，
+    // 表现为登录页只有输入框没有验证码图。这里由插件自己取回验证码字节并转成 data URL，
+    // 确保图片随界面一起渲染，不再依赖 WebView 外链网络。
+    let mut img_jar = CookieJar::default();
+    let (img_status, img_bytes) = http_bytes_get(
+        &cap_url,
+        &mut img_jar,
+        SSO_REFERER,
+        "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    )?;
+    if img_status >= 400 || img_bytes.len() < 32 {
+        return Err(format!("获取验证码图片失败：HTTP {img_status}"));
+    }
+    let mime = if img_bytes.starts_with(&[0xff, 0xd8]) {
+        "image/jpeg"
+    } else if img_bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if img_bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if img_bytes.starts_with(b"RIFF") && img_bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        return Err("验证码图片格式无法识别".into());
+    };
+    let cap_url = format!("data:{mime};base64,{}", base64_encode(&img_bytes));
     let cookie = jar.header();
     with_state(|s| {
         s.captcha_id = id;
@@ -1521,8 +2241,6 @@ fn api_login_password(payload: &Value) -> Result<Value, String> {
         s.captcha_id.clear();
         s.captcha_url.clear();
         s.captcha_cookie.clear();
-        s.sheet_title.clear();
-        s.sheet_images.clear();
     });
     set_notice(true, format!("已登录智学网：{name}"));
     render_current();
@@ -1744,8 +2462,6 @@ fn api_login(payload: &Value) -> Result<Value, String> {
     let name = student.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     with_state(|s| {
         s.session = Some(session);
-        s.sheet_title.clear();
-        s.sheet_images.clear();
     });
     set_notice(true, format!("已登录智学网：{name}"));
     render_current();
@@ -1760,8 +2476,6 @@ fn api_logout() -> Result<Value, String> {
         s.captcha_id.clear();
         s.captcha_url.clear();
         s.captcha_cookie.clear();
-        s.sheet_title.clear();
-        s.sheet_images.clear();
     });
     set_notice(true, "已退出登录，手环会回到未登录状态");
     render_current();
@@ -1917,7 +2631,7 @@ fn api_exams() -> Result<Value, String> {
             .map(|sess| sess.student.clone())
             .unwrap_or(Value::Null)
     });
-    render_current();
+    render_request_progress();
     Ok(json!({ "exams": exams, "student": student }))
 }
 
@@ -2035,7 +2749,7 @@ fn api_papers(payload: &Value) -> Result<Value, String> {
     with_state(|s| {
         s.last_action = format!("papers（{} 科）", subjects.len());
     });
-    render_current();
+    render_request_progress();
     Ok(json!({ "subjects": subjects }))
 }
 
@@ -2187,7 +2901,7 @@ fn api_report(payload: &Value) -> Result<Value, String> {
     with_state(|s| {
         s.last_action = "report".into();
     });
-    render_current();
+    render_request_progress();
 
     Ok(json!({
         "report": {
@@ -2217,9 +2931,9 @@ fn payload_id(payload: &Value, key: &str) -> Result<String, String> {
 fn api_checksheet(payload: &Value) -> Result<Value, String> {
     let exam_id = payload_id(payload, "examId")?;
     let paper_id = payload_id(payload, "paperId")?;
-    let subject_name =
-        direct_string(payload, &["subjectName", "subject"]).unwrap_or_default();
-    let exam_name = direct_string(payload, &["examName"]).unwrap_or_default();
+    // 旧版接口返回的答题卡图片已不再在手环显示，subjectName/examName 仅保留协议兼容。
+    let _ = direct_string(payload, &["subjectName", "subject"]).unwrap_or_default();
+    let _ = direct_string(payload, &["examName"]).unwrap_or_default();
 
     let mut session = with_state(|s| s.session.clone()).ok_or_else(|| {
         "尚未登录智学网，请先在 AstroBox 的「腕上智学网助手」里输入账号密码登录".to_string()
@@ -2235,7 +2949,7 @@ fn api_checksheet(payload: &Value) -> Result<Value, String> {
     if error_code(&v) != 0 {
         return Err(zhixue_error_message(
             &v,
-            "智学网未返回这场考试的小题分/答题卡（成绩可能还未发布）",
+            "智学网未返回这场考试的小题分（成绩可能还未发布）",
         ));
     }
     let result = v.get("result").cloned().unwrap_or(Value::Null);
@@ -2330,20 +3044,9 @@ fn api_checksheet(payload: &Value) -> Result<Value, String> {
     }
 
     with_state(|s| {
-        s.last_action = format!("checksheet（{} 题 / {} 页）", topics.len(), sheet_images.len());
-        if !sheet_images.is_empty() {
-            let title = if !subject_name.is_empty() {
-                subject_name.clone()
-            } else if !exam_name.is_empty() {
-                exam_name.clone()
-            } else {
-                "答题卡".to_string()
-            };
-            s.sheet_title = title;
-            s.sheet_images = sheet_images.clone();
-        }
+        s.last_action = format!("checksheet（{} 题）", topics.len());
     });
-    render_current();
+    render_request_progress();
 
     Ok(json!({
         "topics": topics,
@@ -2379,7 +3082,7 @@ fn api_errorbook(payload: &Value) -> Result<Value, String> {
         with_state(|s| {
             s.last_action = "errorbook（暂无错题信息）".into();
         });
-        render_current();
+        render_request_progress();
         return Ok(json!({
             "topics": [],
             "notice": if info.is_empty() { "这场考试暂无错题信息".to_string() } else { info },
@@ -2455,7 +3158,7 @@ fn api_errorbook(payload: &Value) -> Result<Value, String> {
     with_state(|s| {
         s.last_action = format!("errorbook（{} 题）", topics.len());
     });
-    render_current();
+    render_request_progress();
     Ok(json!({ "topics": topics }))
 }
 
@@ -2588,11 +3291,142 @@ fn api_homeworks() -> Result<Value, String> {
     with_state(|s| {
         s.last_action = format!("homeworks（{} 未完成 / {} 已完成）", pending.len(), completed.len());
     });
-    render_current();
+    render_request_progress();
     Ok(json!({
         "pending": pending,
         "completed": completed,
         "fetchedAt": now_ms() as u64,
+    }))
+}
+
+/// 手环不能直接加载外网图片：插件下载原图后缩到 360×500 内并转成 JPEG，
+/// 再分片（3KB/片）通过 interconnect 发给手环写入 internal://files 离线缓存。
+/// 注：手环端从 1.2.9 起不再显示图片，此接口仅为兼容旧版快应用保留。
+const IMAGE_CHUNK_DEFAULT: usize = 3072;
+const IMAGE_CACHE_MAX: usize = 12;
+const IMAGE_MAX_WIDTH: u32 = 360;
+const IMAGE_MAX_HEIGHT: u32 = 500;
+
+fn fetch_image_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let resp = HttpClient::new()
+        .request(HttpMethod::Get, url)
+        .connect_timeout(Duration::from_secs(12))
+        .header("User-Agent", UA)
+        .header("Referer", "https://www.zhixue.com/")
+        .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5")
+        .send()
+        .map_err(|e| format!("图片下载失败：{e}"))?;
+    let status = resp.status_code();
+    let bytes = resp.body().map_err(|e| format!("读取图片失败：{e}"))?;
+    if status >= 400 {
+        return Err(format!("图片地址返回 HTTP {status}"));
+    }
+    if bytes.is_empty() {
+        return Err("图片内容为空".into());
+    }
+    if bytes.len() > 12 * 1024 * 1024 {
+        return Err("图片过大（超过 12MB）".into());
+    }
+    Ok(bytes)
+}
+
+fn encode_watch_image(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    use image::GenericImageView;
+    let img = image::load_from_memory(bytes).map_err(|e| format!("图片格式不支持：{e}"))?;
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err("图片尺寸无效".into());
+    }
+    let resized = if w > IMAGE_MAX_WIDTH || h > IMAGE_MAX_HEIGHT {
+        img.resize(
+            IMAGE_MAX_WIDTH,
+            IMAGE_MAX_HEIGHT,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    // 透明 PNG 先合成到白底，避免 JPEG 把透明区域变黑。
+    let rgba = resized.to_rgba8();
+    let (rw, rh) = rgba.dimensions();
+    let mut rgb = image::RgbImage::new(rw, rh);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let a = p[3] as u32;
+        let blend = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a)) / 255) as u8 };
+        rgb.put_pixel(x, y, image::Rgb([blend(p[0]), blend(p[1]), blend(p[2])]));
+    }
+    let mut best: Vec<u8> = Vec::new();
+    for quality in [64u8, 48u8] {
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+        encoder
+            .encode_image(&rgb)
+            .map_err(|e| format!("图片压缩失败：{e}"))?;
+        best = out;
+        if best.len() <= 48 * 1024 {
+            break;
+        }
+    }
+    Ok((best, rw, rh))
+}
+
+fn api_image(payload: &Value) -> Result<Value, String> {
+    let url = payload
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("图片地址无效".into());
+    }
+    let cached = with_state(|s| {
+        s.image_cache
+            .iter()
+            .find(|(u, _, _, _)| u == url)
+            .map(|(_, bytes, w, h)| (bytes.clone(), *w, *h))
+    });
+    let (bytes, width, height) = match cached {
+        Some(hit) => hit,
+        None => {
+            let raw = fetch_image_bytes(url)?;
+            let (jpg, width, height) = encode_watch_image(&raw)?;
+            let kb = (jpg.len() + 1023) / 1024;
+            with_state(|s| {
+                if !s.image_cache.iter().any(|(u, _, _, _)| u == url) {
+                    if s.image_cache.len() >= IMAGE_CACHE_MAX {
+                        s.image_cache.remove(0);
+                    }
+                    s.image_cache.push((url.to_string(), jpg.clone(), width, height));
+                }
+                s.last_action = format!("image（{width}×{height}，{kb}KB）");
+            });
+            render_current();
+            (jpg, width, height)
+        }
+    };
+    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let length = payload
+        .get("length")
+        .and_then(Value::as_u64)
+        .unwrap_or(IMAGE_CHUNK_DEFAULT as u64)
+        .clamp(256, 8192) as usize;
+    let total = bytes.len();
+    let start = offset.min(total);
+    let end = (start + length).min(total);
+    let data = if start < end {
+        base64_encode(&bytes[start..end])
+    } else {
+        String::new()
+    };
+    Ok(json!({
+        "data": data,
+        "offset": start,
+        "next": end,
+        "total": total,
+        "done": end >= total,
+        "width": width,
+        "height": height,
+        "mime": "image/jpeg",
     }))
 }
 
@@ -2608,7 +3442,6 @@ async fn send_response(addr: &str, id: &str, outcome: Result<Value, String>) {
         }
     };
     let _ = send_qaic_with_retry(addr, &resp_json.to_string()).await;
-    render_current();
 }
 
 async fn process_message(raw: &str) -> Result<(), String> {
@@ -2660,7 +3493,7 @@ async fn process_message(raw: &str) -> Result<(), String> {
         })
         .to_string();
         let _ = send_qaic_with_retry(&addr, &pong).await;
-        render_current();
+        render_request_progress();
         return Ok(());
     }
 
@@ -2674,6 +3507,7 @@ async fn process_message(raw: &str) -> Result<(), String> {
         "checksheet" => api_checksheet(&payload),
         "errorbook" => api_errorbook(&payload),
         "homeworks" => api_homeworks(),
+        "image" => api_image(&payload),
         _ => Err(format!("未知 action：{action}")),
     };
     if let Err(err) = &outcome {
@@ -2698,9 +3532,9 @@ async fn refresh_devices(schedule_retry: bool) -> Result<(), String> {
     }
     let first_addr = devices.first().map(|d| d.addr.clone());
     with_state(|s| {
-        if s.selected_device.is_none() {
-            s.selected_device = first_addr;
-        }
+        // 手环断开重连后地址可能变化，必须跟着当前已连接设备走，
+        // 否则 ping 通道正常，但「在手环上打开应用」会拿着旧地址调用 thirdpartyapp 失败。
+        s.selected_device = first_addr;
         s.device_count = devices.len();
         s.registered_count = reg_count;
         s.conn_status = if devices.is_empty() {
@@ -2730,17 +3564,23 @@ impl LifecycleGuest for Plugin {
 // ---------------------------------------------------------------- 控制台界面事件
 
 async fn ui_launch_app() {
-    let addr = with_state(|s| s.selected_device.clone());
+    // 每次点击都重新取一次当前已连接设备，避免沿用断连前的旧地址。
+    let devices = device::get_connected_device_list().await;
+    let addr = devices.first().map(|d| d.addr.clone());
     let Some(addr) = addr else {
         set_notice(false, "没有已连接的手环：请先在 AstroBox 里连接手环");
         render_current();
         return;
     };
+    with_state(|s| {
+        s.selected_device = Some(addr.clone());
+        s.device_count = devices.len();
+    });
     match thirdpartyapp::get_thirdparty_app_list(&addr).await {
         Ok(list) => {
             if let Some(app) = list.iter().find(|a| a.package_name == PACKAGE_NAME) {
-                match thirdpartyapp::launch_qa(&addr, app, "pages/index").await {
-                    Ok(_) => set_notice(true, "已请求在手环上打开「腕上智学网」"),
+                match thirdpartyapp::launch_qa(&addr, app, "pages/login").await {
+                    Ok(_) => set_notice(true, "已请求在手环上打开同步页面"),
                     Err(_) => set_notice(false, "打开失败：请确认手环已解锁并处于表盘界面"),
                 }
             } else {
@@ -2750,7 +3590,10 @@ async fn ui_launch_app() {
                 );
             }
         }
-        Err(_) => set_notice(false, "读取手环已安装应用失败，请确认手环在线"),
+        Err(_) => set_notice(
+            false,
+            "读取手环应用列表失败：请确认手环已解锁，或直接在手环应用列表里手动打开「腕上智学网」",
+        ),
     }
     render_current();
 }
@@ -2896,3 +3739,56 @@ impl EventGuest for Plugin {
 }
 
 export!(Plugin);
+#[cfg(test)]
+mod formula_tests {
+    use super::*;
+
+    #[test]
+    fn mathml_fraction_and_power() {
+        let html = r#"<p>求 <math><mfrac><mrow><msup><mi>x</mi><mn>2</mn></msup>+1</mrow><mrow><mi>x</mi>-1</mrow></mfrac></math> 的值</p>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("(x^2+1)/(x-1)"), "got: {text}");
+        assert!(text.contains("求") && text.contains("的值"), "got: {text}");
+    }
+
+    #[test]
+    fn latex_frac_sqrt_and_trig() {
+        let html = r#"<span data-latex="\frac{\sqrt{a^2+b^2}}{2} \le \sin x"></span>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("√(a^2+b^2)"), "got: {text}");
+        assert!(text.contains("sin") && text.contains("≤"), "got: {text}");
+    }
+
+    #[test]
+    fn formula_image_alt_and_plain_text() {
+        let html = r#"<p>已知函数 <img class="kfformula" alt="f(x)=\frac{1}{x}" />，则</p>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("f(x)=(1)/(x)"), "got: {text}");
+        let plain = html_to_text("<p>普通题目 3+5=8 &lt; 9 &amp; 正确</p>");
+        assert!(plain.contains("3+5=8 < 9 & 正确"), "got: {plain}");
+    }
+
+    #[test]
+    fn mathml_subscript_and_sqrt() {
+        let html = r#"<math><msqrt><msub><mi>a</mi><mi>n</mi></msub></msqrt></math>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("√(a_n)") || text.contains("√a_n"), "got: {text}");
+    }
+
+    #[test]
+    fn katex_duplicate_visual_html_is_skipped() {
+        let html = r#"<p>函数 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>f</mi><mo>(</mo><mi>x</mi><mo>)</mo><mo>=</mo><mfrac><mn>1</mn><mi>x</mi></mfrac></mrow><annotation encoding="application/x-tex">f(x)=\frac{1}{x}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="mord">f</span><span class="mord">(</span><span class="mord">x</span><span class="mord">)</span><span class="mrel">=</span><span class="mord">1</span><span class="mord">x</span></span></span></span>，则</p>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("f(x)=(1)/(x)"), "got: {text}");
+        assert_eq!(text.matches('f').count(), 1, "duplicated katex html: {text}");
+    }
+
+    #[test]
+    fn inline_latex_delimiters() {
+        let html = r#"<p>若 \(x^2+1=0\)，求 $\frac{a}{b}$ 的值</p>"#;
+        let text = html_to_text(html);
+        assert!(text.contains("x^2+1=0"), "got: {text}");
+        assert!(text.contains("(a)/(b)"), "got: {text}");
+        assert!(!text.contains('\\') && !text.contains('$'), "got: {text}");
+    }
+}
