@@ -1,0 +1,49 @@
+{
+  "item": {
+    "id": "com.wrist.zhixue",
+    "restype": "quick_app",
+    "name": "腕上智学网",
+    "description": "适配小米手环 10 / 手环 11 的智学网学习助手。\n\n首页只保留「学情报告」和「在线作业」两个模块：前者可查看考试列表、总分与各科成绩、同科同满分的进步/退步趋势，以及各科小题分；后者可查看未完成与已完成在线作业。\n\n配合 AstroBox 插件「腕上智学网助手」登录智学网账号并同步。成绩会缓存到手环本地，同步一次后离线也能查看。每次同步 10 场，最多保留最近 40 场。",
+    "preview": [
+      "assets/cover.png"
+    ],
+    "icon": "assets/icon.png",
+    "cover": "assets/cover.png",
+    "author": [
+      {
+        "name": "Monkey-Dohn",
+        "bindABAccount": true
+      }
+    ]
+  },
+  "links": [
+    {
+      "icon": "github-logo",
+      "title": "GitHub 仓库",
+      "url": "https://github.com/Monkey-Dohn/wrist-zhixue"
+    }
+  ],
+  "downloads": {
+    "xmb10": {
+      "version": "1.3.0",
+      "versionCode": 25,
+      "file_name": "downloads/wrist-zhixue-band10-v1.3.0.rpk"
+    },
+    "xmb10nfc": {
+      "version": "1.3.0",
+      "versionCode": 25,
+      "file_name": "downloads/wrist-zhixue-band10-v1.3.0.rpk"
+    },
+    "xmb11": {
+      "version": "1.3.0",
+      "versionCode": 25,
+      "file_name": "downloads/wrist-zhixue-band11-v1.3.0.rpk"
+    },
+    "xmb11nfc": {
+      "version": "1.3.0",
+      "versionCode": 25,
+      "file_name": "downloads/wrist-zhixue-band11-v1.3.0.rpk"
+    }
+  },
+  "ext": {}
+}
